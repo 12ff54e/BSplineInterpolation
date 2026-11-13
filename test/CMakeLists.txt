@@ -200,6 +200,32 @@ foreach(layout cell row)
     endforeach()
 endforeach()
 
+# The standalone logger must share state across source files in either mode.
+find_package(Threads REQUIRED)
+foreach(mode inline separate)
+    foreach(level TRACE WARN OFF)
+        string(TOLOWER "${level}" level_name)
+        set(test logger-${mode}-${level_name}-test)
+        add_executable(${test} src/logger-test.cpp src/logger-other.cpp
+            src/logger-implementation.cpp)
+        set_target_properties(${test} PROPERTIES
+            CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+        target_link_libraries(${test} PRIVATE BSplineInterpolation Threads::Threads)
+        target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+        target_compile_definitions(${test} PRIVATE
+            QZLOG_COMPILED_LEVEL=QZLOG_LEVEL_${level})
+        if(mode STREQUAL separate)
+            target_compile_definitions(${test} PRIVATE QZLOG_SEPARATE_COMPILATION)
+        endif()
+        if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${test} PRIVATE -pedantic-errors)
+        endif()
+        add_test(NAME intp-${test} COMMAND ${test})
+        set_tests_properties(intp-${test} PROPERTIES
+            LABELS "intp-regular;intp-cxx11;intp-logger" TIMEOUT 30)
+    endforeach()
+endforeach()
+
 if(CMAKE_BUILD_TYPE STREQUAL Release OR CMAKE_BUILD_TYPE STREQUAL RelWithDebInfo)
     message(STATUS)
     list(LENGTH speed_tests test_num)

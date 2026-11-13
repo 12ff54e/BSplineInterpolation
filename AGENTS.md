@@ -5,7 +5,8 @@
 BSplineInterpolation is a header-only C++11 library for B-spline interpolation
 on N-dimensional Cartesian grids. Public headers live in `include/bsintp/`;
 the main include is `<bsintp/Interpolation.hpp>`. Library types and functions
-live in namespace `intp`.
+live in namespace `intp`. The standalone C++11 logger is `include/qzlog.hpp`,
+in namespace `qzlog`; its usage and contracts are in `docs/qzlog.md`.
 
 The implementation currently runs on the CPU. CUDA support is planned; there
 are no CUDA kernels, device owners or views, or CUDA CMake targets yet. Keep
@@ -43,8 +44,10 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The current suite has 31 regular tests and four speed tests. Focused labels
-include `intp-cxx11`, `intp-assertion`, `intp-parallel`, and `intp-allocator`.
+The current suite has 37 regular tests and four speed tests. Focused labels
+include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`, and
+`intp-logger`. Logger tests cover C++11, multiple translation units, inline
+and separate compilation, and three compile-time logging thresholds.
 The assertion tests cover five settings with `NDEBUG` both defined and absent.
 Allocator tests cover both layouts, serial and parallel execution, and both
 allocator propagation policies. Check `test/CMakeLists.txt` when adding or
