@@ -202,6 +202,16 @@ endforeach()
 
 # The standalone logger must share state across source files in either mode.
 find_package(Threads REQUIRED)
+add_executable(thread-pool-shutdown-test src/thread-pool-shutdown-test.cpp)
+set_target_properties(thread-pool-shutdown-test PROPERTIES
+    CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_link_libraries(thread-pool-shutdown-test PRIVATE
+    BSplineInterpolation Threads::Threads)
+target_compile_definitions(thread-pool-shutdown-test PRIVATE INTP_DEBUG)
+add_test(NAME intp-thread-pool-shutdown-test COMMAND thread-pool-shutdown-test)
+set_tests_properties(intp-thread-pool-shutdown-test PROPERTIES
+    LABELS "intp-regular;intp-cxx11;intp-parallel" TIMEOUT 30)
+
 foreach(mode inline separate)
     foreach(level TRACE WARN OFF)
         string(TOLOWER "${level}" level_name)

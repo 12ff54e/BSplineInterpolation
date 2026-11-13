@@ -3,6 +3,7 @@
 
 #include "Assert.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <future>  // packaged_task
@@ -111,8 +112,7 @@ class DedicatedThreadPool {
 #endif
         } catch (...) {  // in this case dtor is not called, so threads
                          // termination should be proper handled here
-            should_terminate = true;
-            cv.notify_all();
+            request_stop_();
             throw;
         }
     }
@@ -121,8 +121,8 @@ class DedicatedThreadPool {
     using return_type = T;
 
     ~DedicatedThreadPool() {
-        should_terminate = true;
-        cv.notify_all();
+        request_stop_();
+        join_threads.join();
 
 #ifdef INTP_DEBUG
         std::cout << "\n[DEBUG] The thread pool has " << thread_num()
@@ -203,12 +203,23 @@ class DedicatedThreadPool {
         JoinThreads(const JoinThreads&) = delete;
         JoinThreads(JoinThreads&) = delete;
         JoinThreads& operator=(JoinThreads&) = delete;
-        ~JoinThreads() {
+        ~JoinThreads() { join(); }
+        void join() {
             for (auto& t : ts_) {
                 if (t.joinable()) { t.join(); }
             }
         }
     };
+
+    void request_stop_() {
+        {
+            // Pair the predicate update with the wait mutex to prevent a
+            // notification from being lost just before a worker blocks.
+            lock_type lk(main_queue_mutex);
+            should_terminate.store(true, std::memory_order_relaxed);
+        }
+        cv.notify_all();
+    }
 
     bool try_pop_from_main(task_type& task) {
         {
@@ -246,7 +257,7 @@ class DedicatedThreadPool {
         task_type task;
         // Fetch task from local queue, main queue and other thread's local
         // queue in order.
-        while (!should_terminate) {
+        while (!should_terminate.load(std::memory_order_relaxed)) {
             if (worker_queue_ptr->try_pop(task) || try_pop_from_main(task) ||
                 try_steal_from_others(task)) {
                 task();
@@ -256,7 +267,8 @@ class DedicatedThreadPool {
                 // notify_one in queue_task), or the thread pool is being
                 // shutdown (awaked by notify_all in destructor)
                 cv.wait(lk, [this] {
-                    return !main_queue.empty() || should_terminate;
+                    return !main_queue.empty() ||
+                           should_terminate.load(std::memory_order_relaxed);
                 });
             }
         }
@@ -265,9 +277,9 @@ class DedicatedThreadPool {
 #ifdef INTP_DEBUG
     size_t submitted{};
 #endif
-    bool should_terminate = false;  // Tells threads to stop looking for tasks
-    std::mutex main_queue_mutex;    // Protects main task queue
-    std::condition_variable cv;     // Signals for thread sleep/awake
+    std::atomic<bool> should_terminate{false};
+    std::mutex main_queue_mutex;       // Protects main task queue
+    std::condition_variable cv;        // Signals for thread sleep/awake
     std::vector<std::thread> threads;  // Thread container
 
     std::queue<task_type> main_queue;  // Main queue for tasks

@@ -44,7 +44,7 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The current suite has 37 regular tests and four speed tests. Focused labels
+The current suite has 38 regular tests and four speed tests. Focused labels
 include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`, and
 `intp-logger`. Logger tests cover C++11, multiple translation units, inline
 and separate compilation, and three compile-time logging thresholds.
