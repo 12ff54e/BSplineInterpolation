@@ -94,12 +94,43 @@ You can control the bahavior of this library by defining the following macros:
   instead of the default worker-pool wrapper.
 - `INTP_CUSTOM_ALLOCATOR`: The consumer supplies `intp::BufferAllocator<T>`
   for control-point and polynomial coefficient buffers.
-- `INTP_ENABLE_ASSERTION`: Add assertion to ensure data to be interplolated is valid.
+- `INTP_ENABLE_ASSERT`: Enable the optional checks described below.
 - `INTP_PERIODIC_NO_DUMMY_POINT`: Whether to accept dummy point when interpolating periodic data. If this macro is defined, number of data point is one less than the specified dimension, since the last point is implicitly set as the same of the first one.
 - `INTP_STACK_ALLOCATOR`: Use stack allocator in some small dynamic memory allocation scenario.
 - `INTP_CELL_LAYOUT`: Store weights in cell layout redundantly to speed up evaluation.
 
 By default all of the above macros is not defined.
+
+### Assertions
+
+Define `INTP_ENABLE_ASSERT` before the first library include to enable
+`INTP_ASSERT(condition, message)` checks:
+
+```cpp
+#define INTP_ENABLE_ASSERT
+#include <bsintp/Interpolation.hpp>
+```
+
+`bsintp/Assert.hpp` defines the assertion macros and can also be included on
+its own. Use the same configuration in every translation unit. The switch
+tests presence: defining `INTP_ENABLE_ASSERT=0` still enables checks. Leave
+it undefined to disable checks. `INTP_DEBUG` enables assertions, and
+`INTP_TRACE` enables `INTP_DEBUG`; these rules apply to direct header includes
+as well as `Interpolation.hpp`. `NDEBUG` has no effect on library assertions.
+
+When enabled, `INTP_ASSERT(condition, message)` evaluates the condition once.
+If it is false, it evaluates the message and throws `std::runtime_error` with
+that message. The message must be accepted by a `std::runtime_error`
+constructor, such as a string literal or `std::string`. When disabled, the
+macro discards both arguments; neither expression is evaluated or compiled.
+Both forms act as a single statement and require a trailing semicolon.
+
+Use `INTP_ASSERT` for optional precondition and internal consistency checks.
+Neither argument may perform work needed by the algorithm. Keep required
+input validation and documented exceptions explicit: `at()` and
+`derivative_at()` still reject out-of-range nonperiodic coordinates when
+assertions are disabled. Disabling checks does not make invalid inputs valid.
+Do not redefine `INTP_ASSERT`; its failure behavior belongs to the library.
 
 ### Custom parallel backend
 

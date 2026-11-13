@@ -20,13 +20,13 @@ int main() {
     assertion(*(mesh.data() + 3 * 600 + 4 * 30 + 5) == 1.,
               "Modify data by index failed.");
 
-#ifdef INTP_ENABLE_ASSERTION
+#ifdef INTP_ENABLE_ASSERT
     bool f{};
     try {
         mesh(3, 25, 5);
     } catch (std::exception& e) { f = true; }
     assertion(f, "Out of boundary access detection failed.");
-#endif  // INTP_ENABLE_ASSERTION
+#endif  // INTP_ENABLE_ASSERT
 
     auto mesh_it = mesh.begin();
     advance(mesh_it, 3 * 600 + 4 * 30 + 5);

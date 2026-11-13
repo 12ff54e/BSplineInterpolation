@@ -1,6 +1,8 @@
 #ifndef INTP_BSPLINE
 #define INTP_BSPLINE
 
+#include "Assert.hpp"
+
 #include <algorithm>  // upper_bound
 #include <array>
 #include <cmath>        // fmod

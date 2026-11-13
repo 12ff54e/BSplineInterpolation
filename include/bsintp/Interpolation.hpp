@@ -1,14 +1,10 @@
 #ifndef INTP_INTERPOLATION
 #define INTP_INTERPOLATION
 
+#include "Assert.hpp"
+
 #include <cmath>  // ceil
 #include <initializer_list>
-
-#ifdef INTP_TRACE
-#ifndef INTP_DEBUG
-#define INTP_DEBUG
-#endif
-#endif
 
 #include "InterpolationTemplate.hpp"
 
@@ -427,7 +423,7 @@ class InterpolationFunction {
                                 "interpolated value number at dimension ") +
                         std::to_string(dim_ind));
 #endif
-#ifndef INTP_ENABLE_ASSERTION
+#ifndef INTP_ENABLE_ASSERT
         // suppress unused parameter warning
         (void)mesh_dimension;
 #endif

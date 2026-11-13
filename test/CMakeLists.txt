@@ -99,6 +99,33 @@ foreach(layout cell row)
     set_tests_properties(intp-${test} PROPERTIES LABELS "intp-regular;intp-cxx11")
 endforeach()
 
+# Assertion settings must work independently of build type and NDEBUG.
+foreach(mode disabled enabled zero debug trace)
+    string(TOUPPER "${mode}" mode_upper)
+    foreach(ndebug off on)
+        set(test assertion-${mode}-ndebug-${ndebug}-test)
+        add_executable(${test} src/assertion-test.cpp)
+        set_target_properties(${test} PROPERTIES
+            CXX_STANDARD 11
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        target_link_libraries(${test} PRIVATE BSplineInterpolation)
+        target_include_directories(${test} PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}/include)
+        target_compile_definitions(${test} PRIVATE
+            INTP_ASSERT_TEST_${mode_upper})
+        if(ndebug STREQUAL on)
+            target_compile_definitions(${test} PRIVATE INTP_ASSERT_TEST_NDEBUG)
+        endif()
+        if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${test} PRIVATE -pedantic-errors)
+        endif()
+        add_test(NAME intp-${test} COMMAND ${test})
+        set_tests_properties(intp-${test} PROPERTIES
+            LABELS "intp-regular;intp-cxx11;intp-assertion" TIMEOUT 30)
+    endforeach()
+endforeach()
+
 add_executable(parallel-test src/parallel-test.cpp)
 set_target_properties(parallel-test PROPERTIES
     CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

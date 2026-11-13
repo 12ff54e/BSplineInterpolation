@@ -1,6 +1,8 @@
 #ifndef INTP_TEMPLATE
 #define INTP_TEMPLATE
 
+#include "Assert.hpp"
+
 #include "BSpline.hpp"
 #include "BandLU.hpp"
 #include "Mesh.hpp"

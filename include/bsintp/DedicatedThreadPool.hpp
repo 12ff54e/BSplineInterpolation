@@ -1,6 +1,8 @@
 #ifndef INTP_THREAD_POOL
 #define INTP_THREAD_POOL
 
+#include "Assert.hpp"
+
 #include <condition_variable>
 #include <deque>
 #include <future>  // packaged_task

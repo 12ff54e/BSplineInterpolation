@@ -1,6 +1,8 @@
 #ifndef INTP_UTIL
 #define INTP_UTIL
 
+#include "Assert.hpp"
+
 #include <array>
 #include <memory>
 #include <stdexcept>
@@ -252,19 +254,6 @@ template <template <typename...> class TrueTemplate,
 struct lazy_conditional<false, TrueTemplate, FalseTemplate, Args...> {
     using type = FalseTemplate<Args...>;
 };
-
-#ifdef INTP_DEBUG
-#define INTP_ENABLE_ASSERTION
-#endif
-
-#ifdef INTP_ENABLE_ASSERTION
-#define INTP_ASSERT(assertion, msg)                          \
-    do {                                                     \
-        if (!(assertion)) { throw std::runtime_error(msg); } \
-    } while (0)
-#else
-#define INTP_ASSERT(assertion, msg)
-#endif
 
 /**
  * @brief Get the being/end iterator pair of a (stl) container
