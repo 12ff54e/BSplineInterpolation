@@ -1,8 +1,9 @@
 #ifndef INTP_TEST_RELERR
 #define INTP_TEST_RELERR
 
+#include "bsintp/Log.hpp"
+
 #include <cmath>
-#include <iostream>
 
 #ifdef INTP_DEBUG
 #include <iomanip>
@@ -14,8 +15,7 @@ double rel_err(const Func& interp,
                std::pair<InputIterVal, InputIterVal> vals) {
     double err{}, l2{};
 #ifdef INTP_DEBUG
-    auto default_prec = std::cout.precision(17);
-    std::cout << "\n[DEBUG] Spline Value           \tExpected\n";
+    INTP_LOG_DEBUG("Spline Value           \tExpected");
     std::size_t idx = 0;
     constexpr std::size_t print_limit = 5;
 #endif
@@ -27,8 +27,8 @@ double rel_err(const Func& interp,
         l2 += (*val_it) * (*val_it);
 #ifdef INTP_DEBUG
         if (idx < print_limit) {
-            std::cout << "[DEBUG] " << std::setw(20) << f << ",\t"
-                      << std::setw(20) << *val_it << '\n';
+            INTP_LOG_DEBUG(std::setprecision(17), std::setw(20), f, ",\t",
+                           std::setw(20), *val_it);
         }
 #ifndef INTP_TRACE
         ++idx;
@@ -36,11 +36,9 @@ double rel_err(const Func& interp,
 #endif
     }
 #ifdef INTP_DEBUG
-    std::cout.precision(default_prec);
 #ifndef INTP_TRACE
     if (idx > print_limit) {
-        std::cout << "[DEBUG] (and " << idx - print_limit
-                  << " more entries ...)\n";
+        INTP_LOG_DEBUG("(and ", idx - print_limit, " more entries ...)");
     }
 #endif
 #endif

@@ -128,9 +128,9 @@ int main() {
         std::cout << "\r\033[2K" << dimension << "D mesh(" << mesh.size()
                   << "), order " << order.value << " complete..." << std::flush;
 #ifdef INTP_DEBUG
-        std::cout << "\nSequential evaluate " << eval_coord_sorted.size()
-                  << " times. The diffreence is " << diff
-                  << ". (Due to float point arithmetic error if it is not 0)\n";
+        INTP_LOG_DEBUG("Sequential evaluate ", eval_coord_sorted.size(),
+                       " times. The difference is ", diff,
+                       " (floating-point error if nonzero).");
 
         timer.print();
         std::cout << '\n';

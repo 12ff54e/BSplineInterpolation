@@ -129,11 +129,12 @@ int main() {
         std::cout << "\r\033[2K" << dimension << "D mesh(" << mesh.size()
                   << "), order " << order.value << " complete..." << std::flush;
 #ifdef INTP_DEBUG
-        std::cout << "\nEvaluate " << eval_coord.size()
-                  << " times, unsorted and sorted. The differences are";
-        for (const auto value : diff) { std::cout << ' ' << value; }
-        std::cout
-            << ". (Due to floating point arithmetic error if they are not 0)\n";
+        INTP_LOG_DEBUG_LAZY([&](std::ostream& out) {
+            out << "Evaluate " << eval_coord.size()
+                << " times, unsorted and sorted. The differences are";
+            for (const auto value : diff) { out << ' ' << value; }
+            out << " (floating-point error if nonzero).";
+        });
 
         timer.print();
         std::cout << '\n';

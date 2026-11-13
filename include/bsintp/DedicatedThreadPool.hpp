@@ -1,7 +1,7 @@
 #ifndef INTP_THREAD_POOL
 #define INTP_THREAD_POOL
 
-#include "Assert.hpp"
+#include "Log.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -13,10 +13,6 @@
 #include <thread>   // hardware_concurrency
 #include <utility>  // move
 #include <vector>
-
-#ifdef INTP_DEBUG
-#include <iostream>
-#endif
 
 namespace intp {
 
@@ -106,10 +102,7 @@ class DedicatedThreadPool {
                 threads.emplace_back(&DedicatedThreadPool::thread_loop, this,
                                      i);
             }
-#ifdef INTP_DEBUG
-            std::cout << "[DEBUG] Thread pool initialized with " << t_num
-                      << " threads.\n";
-#endif
+            INTP_LOG_DEBUG("Thread pool initialized with ", t_num, " threads.");
         } catch (...) {  // in this case dtor is not called, so threads
                          // termination should be proper handled here
             request_stop_();
@@ -124,21 +117,19 @@ class DedicatedThreadPool {
         request_stop_();
         join_threads.join();
 
-#ifdef INTP_DEBUG
-        std::cout << "\n[DEBUG] The thread pool has " << thread_num()
-                  << " threads.\n"
-                  << "[DEBUG]    Main queue has " << submitted
-                  << " submission.\n"
-                  << "[DEBUG] Worker queue stats:\n"
-                  << "[DEBUG]\t\tSubmitted  Executed  Stolen  Stealing\n";
-        for (size_t i = 0; i < worker_queues.size(); ++i) {
-            auto ptr = worker_queues[i].get();
-            std::cout << "[DEBUG] Thread " << i << ": \t" << ptr->submitted
-                      << '\t' << ptr->executed + ptr->stealing << '\t'
-                      << ptr->stolen << '\t' << ptr->stealing << '\n';
-        }
-        std::cout << "[DEBUG] NOTE: Submitted = Executed - Stolen + Stealing\n";
-#endif
+        INTP_LOG_DEBUG_LAZY([&](std::ostream& out) {
+            out << "The thread pool has " << thread_num() << " threads.\n"
+                << "Main queue has " << submitted << " submissions.\n"
+                << "Worker queue stats:\n"
+                << "\t\tSubmitted  Executed  Stolen  Stealing\n";
+            for (size_t i = 0; i < worker_queues.size(); ++i) {
+                const auto* ptr = worker_queues[i].get();
+                out << "Thread " << i << ": \t" << ptr->submitted << '\t'
+                    << ptr->executed + ptr->stealing << '\t' << ptr->stolen
+                    << '\t' << ptr->stealing << '\n';
+            }
+            out << "NOTE: Submitted = Executed - Stolen + Stealing\n";
+        });
     }
 
     /**

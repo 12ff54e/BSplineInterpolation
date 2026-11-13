@@ -3,29 +3,19 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
-#include <sstream>
+#include <string>
 
 namespace {
 
 // Registered before the pool, so verification runs after its destructor.
-struct ShutdownCheck : std::stringbuf {
+struct ShutdownCheck {
     std::atomic<bool> exiting{false};
     std::atomic<bool> completed{false};
     bool saw_statistics = false;
     bool joined_before_statistics = true;
-    std::streambuf* original = nullptr;
-
-    std::streamsize xsputn(const char* text, std::streamsize size) override {
-        if (std::string(text, static_cast<std::size_t>(size))
-                .find("The thread pool has") != std::string::npos) {
-            saw_statistics = true;
-            joined_before_statistics = completed.load();
-        }
-        return size;
-    }
 
     ~ShutdownCheck() {
-        if (original) { std::cout.rdbuf(original); }
+        intp::logger().set_sink(nullptr);
         if (!completed || !saw_statistics || !joined_before_statistics) {
             std::abort();
         }
@@ -36,10 +26,19 @@ void begin_exit() {
     check.exiting = true;
 }
 
+bool capture(const qzlog::Record& record, void*) {
+    if (std::string(record.message, record.size).find("The thread pool has") !=
+        std::string::npos) {
+        check.saw_statistics = true;
+        check.joined_before_statistics = check.completed.load();
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
-    check.original = std::cout.rdbuf(&check);
+    intp::logger().set_sink(capture);
     auto& pool = intp::DedicatedThreadPool<void>::get_instance(2);
     std::promise<void> started;
     auto ready = started.get_future();

@@ -1,7 +1,7 @@
 #ifndef INTP_BSPLINE
 #define INTP_BSPLINE
 
-#include "Assert.hpp"
+#include "Log.hpp"
 
 #include <algorithm>  // upper_bound
 #include <array>
@@ -14,10 +14,6 @@
 
 #ifdef INTP_MULTITHREAD
 #include "Parallel.hpp"
-#endif
-
-#ifdef INTP_DEBUG
-#include <iostream>
 #endif
 
 #include "Allocator.hpp"
@@ -243,11 +239,11 @@ class BSpline {
             }
         }
         const auto iter = knots_begin(dim_ind) + static_cast<diff_type>(hint);
-#ifdef INTP_TRACE
+#if defined(INTP_TRACE) && QZLOG_COMPILED_LEVEL <= QZLOG_LEVEL_TRACE
         if ((*iter > x || *(iter + 1) < x) && x >= range(dim_ind).first &&
             x <= range(dim_ind).second) {
-            std::cout << "[TRACE] knot hint miss at dim = " << dim_ind
-                      << ", hint = " << hint << ", x = " << x << '\n';
+            INTP_LOG_TRACE("Knot hint miss at dim = ", dim_ind,
+                           ", hint = ", hint, ", x = ", x);
         }
 #endif
         // I tried return the iter without checking, but the speed has no
@@ -703,21 +699,17 @@ class BSpline {
 
 #ifdef INTP_DEBUG
     void debug_output() const {
-        std::cout << "\n[DEBUG] Control Points (raw data):\n";
-
-        // 17 digits for double precision
-        std::cout.precision(17);
-        size_type idx = 1;
-        for (auto v : control_points_) {
-            if (idx % control_points_.dim_size(dim - 1) == 1) {
-                std::cout << "[DEBUG] ";
+        INTP_LOG_DEBUG_LAZY([&](std::ostream& out) {
+            out << "Control Points (raw data):\n";
+            out.precision(17);
+            size_type idx = 0;
+            for (const auto& v : control_points_) {
+                out << v << ' ';
+                if (++idx % control_points_.dim_size(dim - 1) == 0) {
+                    out << '\n';
+                }
             }
-            std::cout << v << ' ';
-            if (idx++ % control_points_.dim_size(dim - 1) == 0) {
-                std::cout << '\n';
-            }
-        }
-        std::cout << '\n';
+        });
     }
 #endif
 

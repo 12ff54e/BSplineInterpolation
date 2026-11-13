@@ -1,7 +1,7 @@
 #ifndef INTP_TEMPLATE
 #define INTP_TEMPLATE
 
-#include "Assert.hpp"
+#include "Log.hpp"
 
 #include "BSpline.hpp"
 #include "BandLU.hpp"
@@ -14,10 +14,6 @@
 
 #if __cplusplus >= 201703L
 #include <variant>
-#endif
-
-#ifdef INTP_TRACE
-#include <iostream>
 #endif
 
 namespace intp {
@@ -291,9 +287,7 @@ class InterpolationFunctionTemplate {
             }
         }
 
-#ifdef INTP_TRACE
-        std::cout << "\n[TRACE] Coefficient Matrices\n";
-#endif
+        INTP_LOG_TRACE("Coefficient Matrices");
 
         // loop through each dimension to construct coefficient matrix
         for (size_type d = 0; d < dim; ++d) {
@@ -320,10 +314,7 @@ class InterpolationFunctionTemplate {
                 mat_dim, band_width, band_width);
 #endif
 
-#ifdef INTP_TRACE
-            std::cout << "\n[TRACE] Dimension " << d << '\n';
-            std::cout << "[TRACE] {0, 0} -> 1\n";
-#endif
+            INTP_LOG_TRACE("Dimension ", d, "\n{0, 0} -> 1");
 
             for (size_type i = 0; i < mesh_dimension_.dim_size(d); ++i) {
                 if (!periodic) {
@@ -418,23 +409,19 @@ class InterpolationFunctionTemplate {
                             base_spline_vals_per_dim[d][j];
                     }
 #endif
-#ifdef INTP_TRACE
-                    std::cout
-                        << "[TRACE] {"
-                        << (periodic
-                                ? (i + band_width) % mesh_dimension_.dim_size(d)
-                                : i)
-                        << ", "
-                        << (knot_ind - order + j) % mesh_dimension_.dim_size(d)
-                        << "} -> " << base_spline_vals_per_dim[d][j] << '\n';
-#endif
+                    INTP_LOG_TRACE(
+                        "{",
+                        periodic
+                            ? (i + band_width) % mesh_dimension_.dim_size(d)
+                            : i,
+                        ", ",
+                        (knot_ind - order + j) % mesh_dimension_.dim_size(d),
+                        "} -> ", base_spline_vals_per_dim[d][j]);
                 }
             }
 
-#ifdef INTP_TRACE
-            std::cout << "[TRACE] {" << mesh_dimension_.dim_size(d) - 1 << ", "
-                      << mesh_dimension_.dim_size(d) - 1 << "} -> 1\n";
-#endif
+            INTP_LOG_TRACE("{", mesh_dimension_.dim_size(d) - 1, ", ",
+                           mesh_dimension_.dim_size(d) - 1, "} -> 1");
 
 #if __cplusplus >= 201703L
             std::visit(

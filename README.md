@@ -100,6 +100,48 @@ You can control the bahavior of this library by defining the following macros:
 
 By default all of the above macros is not defined.
 
+### Logging
+
+Library diagnostics use the standalone C++11 [qzlog logger](docs/qzlog.md).
+`bsintp/Log.hpp` supplies the library's logger and comma-separated logging
+macros:
+
+```cpp
+#define INTP_DEBUG
+#include <bsintp/Interpolation.hpp>
+
+// Inside a function:
+INTP_LOG_DEBUG("Created ", count, " coefficients");
+intp::logger().set_level(qzlog::Level::WARN);
+```
+
+`INTP_LOG_TRACE` and `INTP_LOG_DEBUG` compile out unless `INTP_TRACE` and
+`INTP_DEBUG`, respectively, are defined. `INTP_LOG_INFO`, `INTP_LOG_WARN`, and
+`INTP_LOG_ERROR` are also available. The standalone `QZLOG_COMPILED_LEVEL`
+threshold can remove further calls. Excluded macros discard their arguments;
+runtime filtering skips argument evaluation and formatting. Arguments
+concatenate without adding spaces. Each macro also has a `_LAZY` form for a
+callback taking `std::ostream&`, which can format a whole dump as one record.
+
+The initial runtime threshold is `TRACE` with `INTP_TRACE`, `DEBUG` with
+`INTP_DEBUG`, and `INFO` otherwise. Set it to `OFF` to silence diagnostics.
+Logging goes to stderr by default. It uses local formatting state and does
+not change stdout precision. Test result reports and benchmark tables remain
+ordinary program output.
+
+Configure a sink with `intp::logger().set_sink(callback, context)` before
+concurrent logging starts. The callback has signature
+`bool(const qzlog::Record&, void*)` and reports whether it accepted a record.
+Its context must outlive every call, including pool-shutdown diagnostics;
+restore the default with `set_sink(nullptr)` before destroying a shorter-lived
+context. Calls may log concurrently, and the runtime threshold may change
+concurrently. Formatting or sink failures do not escape the logging macros.
+
+The library logger is separate from `qzlog::default_logger()`. Runtime
+filtering does not change assertions or compile-time instrumentation such as
+thread-pool counters. `INTP_TRACE` still implies `INTP_DEBUG`, and `INTP_DEBUG`
+still implies `INTP_ENABLE_ASSERT`.
+
 ### Assertions
 
 Define `INTP_ENABLE_ASSERT` before the first library include to enable

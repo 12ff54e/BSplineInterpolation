@@ -44,10 +44,11 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The current suite has 38 regular tests and four speed tests. Focused labels
+The current suite has 43 regular tests and four speed tests. Focused labels
 include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`, and
 `intp-logger`. Logger tests cover C++11, multiple translation units, inline
-and separate compilation, and three compile-time logging thresholds.
+and separate compilation, three compile-time logging thresholds, and the
+library adapter's switch, include-order, assertion, and sink contracts.
 The assertion tests cover five settings with `NDEBUG` both defined and absent.
 Allocator tests cover both layouts, serial and parallel execution, and both
 allocator propagation policies. Check `test/CMakeLists.txt` when adding or
@@ -67,6 +68,7 @@ the current test-directory condition does not check `BUILD_TESTING`.
 | Header | Role |
 |---|---|
 | `Assert.hpp` | Assertion switch implications and `INTP_ASSERT`. |
+| `Log.hpp` | `intp::logger()` and `INTP_LOG_*` adapters for the standalone `qzlog.hpp`. |
 | `util.hpp` | C++11 polyfills, index sequences, type traits, CRTP, powers and factorials, and `default_init_allocator`. Includes `Assert.hpp`. |
 | `aligned-allocator.hpp` | `AlignedAllocator<T, Alignment>` for aligned host allocations. |
 | `Allocator.hpp` | `BufferAllocator<T>` hook; defaults to `AlignedAllocator<T, Alignment::AVX>`. |
@@ -158,6 +160,21 @@ alignment or any greater alignment needed by the value type. A buffer can
 outlive construction, so its allocator must retain a valid resource and free
 it correctly across threads and allocator propagation policies. The
 `util::default_init_allocator` adaptor remains in use.
+
+## Logging
+
+Use `INTP_LOG_TRACE`, `INTP_LOG_DEBUG`, `INTP_LOG_INFO`, `INTP_LOG_WARN`, and
+`INTP_LOG_ERROR` for library diagnostics. Pass comma-separated streamable
+arguments; use the `_LAZY` forms for whole dumps. The wrapper applies the
+existing trace/debug switches and selects `intp::logger()`. Keep formatting,
+filtering, and sink dispatch in `qzlog.hpp`.
+
+The default sink writes to stderr. Runtime filtering must not affect
+assertions or compile-time counters. Configure sinks while writers are stopped
+and preserve their contexts through all calls, including shutdown. Join pool
+workers before reading their statistics. Test result reports and benchmark
+tables can remain ordinary output. See `docs/qzlog.md` for the standalone
+API, separate compilation mode, failure handling, and recursion rules.
 
 ## Commits
 

@@ -1,7 +1,7 @@
 #ifndef INTP_INTERPOLATION
 #define INTP_INTERPOLATION
 
-#include "Assert.hpp"
+#include "Log.hpp"
 
 #include <cmath>  // ceil
 #include <initializer_list>
@@ -489,12 +489,10 @@ class InterpolationFunction {
                             std::to_string(dim_ind));
         }
 
-#ifdef INTP_TRACE
-        std::cout << "[TRACE] Nonuniform knots along dimension" << dim_ind
-                  << ":\n";
-        for (auto& c : xs) { std::cout << "[TRACE] " << c << '\n'; }
-        std::cout << std::endl;
-#endif
+        INTP_LOG_TRACE_LAZY([&](std::ostream& out) {
+            out << "Nonuniform knots along dimension " << dim_ind << ":\n";
+            for (const auto& c : xs) { out << c << '\n'; }
+        });
 
         spline_.load_knots(dim_ind, std::move(xs));
     }
