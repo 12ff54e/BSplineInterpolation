@@ -140,7 +140,6 @@ class InterpolationFunctionTemplate {
                 std::forward<MeshOrIterPair>(mesh_or_iter_pair)}));
     }
 
-#ifdef INTP_CELL_LAYOUT
     // pre calculate base spline values that can be reused in evaluating the
     // spline before actually providing weights
     template <typename... Coords,
@@ -152,7 +151,7 @@ class InterpolationFunctionTemplate {
     std::function<val_type(const function_type&)>
 #endif
     eval_proxy(Coords... x) const {
-        return base_.eval_proxy(DimArray<coord_type>{x...});
+        return eval_proxy(DimArray<coord_type>{x...});
     }
 
 #if __cplusplus >= 201402L
@@ -161,7 +160,7 @@ class InterpolationFunctionTemplate {
     std::function<val_type(const function_type&)>
 #endif
     eval_proxy(DimArray<coord_type> coord) const {
-        return base_.eval_proxy(coord);
+        return derivative_eval_proxy(coord, DimArray<size_type>{});
     }
 
 #if __cplusplus >= 201402L
@@ -171,7 +170,16 @@ class InterpolationFunctionTemplate {
 #endif
     derivative_eval_proxy(DimArray<coord_type> coord,
                           DimArray<size_type> derivatives) const {
+#ifdef INTP_CELL_LAYOUT
         return base_.derivative_eval_proxy(coord, derivatives);
+#else
+        // This template has no controls yet. Its normalized mesh shape also
+        // handles dummy endpoints and even-order periodic knot padding.
+        return base_.spline_.pre_calc_coef_(
+            base_.add_derivative_hint_for_spline(
+                util::make_index_sequence<dim>{}, coord, derivatives),
+            mesh_dimension_);
+#endif
     }
 
 #if __cplusplus >= 201402L
@@ -180,8 +188,6 @@ class InterpolationFunctionTemplate {
 #else
     using eval_proxy_t = std::function<val_type(const function_type&)>;
 #endif
-
-#endif  // INTP_CELL_LAYOUT
 
    private:
     using base_solver_type = BandLU<BandMatrix<coord_type>>;

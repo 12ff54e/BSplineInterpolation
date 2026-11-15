@@ -22,6 +22,9 @@
 
 namespace intp {
 
+template <typename T, std::size_t D, std::size_t O, typename U>
+class InterpolationFunctionTemplate;
+
 /**
  * @brief B-Spline function
  *
@@ -419,12 +422,15 @@ class BSpline {
         }
     }
 
-#ifdef INTP_CELL_LAYOUT
     class PrecalculatedEvaluator {
        public:
         val_type operator()(const spline_type& spline) const {
             const auto& control_points = spline.control_points();
-            for (size_type d = 0; d < dim + 1; ++d) {
+            if (control_points.size() == 0) {
+                throw std::invalid_argument(
+                    "B-spline evaluation proxy requires control points");
+            }
+            for (size_type d = 0; d < layout_dimensions_.size(); ++d) {
                 if (control_points.dim_size(d) != layout_dimensions_[d]) {
                     throw std::invalid_argument(
                         "B-spline evaluation proxy used with an incompatible "
@@ -434,11 +440,16 @@ class BSpline {
             if (zero_) { return val_type{}; }
 
             val_type value{};
+#ifdef INTP_CELL_LAYOUT
             auto cell_iter = control_points.begin() +
                              static_cast<std::ptrdiff_t>(total_offset_);
             for (size_type i = 0; i < coefficients_.size(); ++i) {
                 value += coefficients_[i] * (*cell_iter++);
             }
+#else
+            size_type coefficient = 0;
+            accumulate<0>(control_points.data(), 0, coefficient, value);
+#endif
             return value;
         }
 
@@ -446,23 +457,72 @@ class BSpline {
         friend class BSpline;
 
         std::array<knot_type, util::pow(order + 1, dim)> coefficients_{};
+#ifdef INTP_CELL_LAYOUT
         std::array<size_type, dim + 1> layout_dimensions_{};
         size_type total_offset_{};
+#else
+        DimArray<size_type> layout_dimensions_{};
+        // A constant spline needs only one complete control-point offset.
+        std::array<std::array<size_type, order + 1>, order == 0 ? 1 : dim>
+            axis_offsets_{};
+
+        template <size_type axis>
+        typename std::enable_if<(axis < dim && order != 0), void>::type
+        accumulate(const val_type* controls,
+                   size_type offset,
+                   size_type& coefficient,
+                   val_type& value) const {
+            for (size_type j = 0; j <= order; ++j) {
+                accumulate<axis + 1>(controls, offset + axis_offsets_[axis][j],
+                                     coefficient, value);
+            }
+        }
+
+        template <size_type axis>
+        typename std::enable_if<(axis == dim || order == 0), void>::type
+        accumulate(const val_type* controls,
+                   size_type offset,
+                   size_type& coefficient,
+                   val_type& value) const {
+            if CPP17_CONSTEXPR_ (order == 0) { offset = axis_offsets_[0][0]; }
+            value += coefficients_[coefficient++] * controls[offset];
+        }
+#endif
         bool zero_{};
     };
 
     PrecalculatedEvaluator pre_calc_coef_helper(
         DimArray<std::tuple<knot_type, size_type, size_type>>
             coord_derivative_hint) const {
-        PrecalculatedEvaluator evaluator{};
+        auto layout_dim = control_points_.dimension();
+#ifdef INTP_CELL_LAYOUT
         // Raw periodic splines and interpolation templates use different knot
         // padding. Infer the layout only while control points are absent.
-        const auto cell_dim = control_points_.size() == 0
-                                  ? calculate_cell_dim_from_knots()
-                                  : control_points_.dimension();
-        for (size_type d = 0; d < dim + 1; ++d) {
-            evaluator.layout_dimensions_[d] = cell_dim.dim_size(d);
+        if (control_points_.size() == 0) {
+            layout_dim = calculate_cell_dim_from_knots();
         }
+#else
+        // Polynomial cells retain the original row shape after release.
+        if (control_points_.size() == 0 && has_polynomial()) {
+            for (size_type d = 0; d < dim; ++d) {
+                layout_dim.dim_size(d) =
+                    poly_coefs_.dim_size(d) + (periodicity(d) ? 0 : order);
+            }
+        }
+#endif
+        return pre_calc_coef_(coord_derivative_hint, layout_dim);
+    }
+
+   private:
+    friend class InterpolationFunctionTemplate<T, D, O, U>;
+
+    PrecalculatedEvaluator pre_calc_coef_(
+        DimArray<std::tuple<knot_type, size_type, size_type>>
+            coord_derivative_hint,
+        const MeshDimension<control_point_type::dim>& layout_dim) const {
+        PrecalculatedEvaluator evaluator{};
+        evaluator.layout_dimensions_ = layout_dim;
+        if (layout_dim.size() == 0) { return evaluator; }
 
         DimArray<size_type> spline_order{};
         // zero check
@@ -482,13 +542,14 @@ class BSpline {
         const auto base_spline_values_1d = calc_base_spline_vals(
             Indices{}, knot_iters, spline_order, coord_derivative_hint);
 
+#ifdef INTP_CELL_LAYOUT
         ext_ind_type cell_indices{};
         for (size_type d = 0; d < dim; ++d) {
             cell_indices[d] = static_cast<size_type>(
                                   distance(knots_begin(d), knot_iters[d])) -
                               order;
         }
-        evaluator.total_offset_ = cell_dim.indexing(cell_indices);
+        evaluator.total_offset_ = layout_dim.indexing(cell_indices);
 
         DimArray<size_type> local_indices{};
         for (size_type i = 0; i < evaluator.coefficients_.size(); ++i) {
@@ -507,9 +568,41 @@ class BSpline {
             }
             evaluator.coefficients_[i] = coefficient;
         }
+#else
+        // Store wrapped element offsets, including each axis's row stride.
+        size_type stride = 1;
+        for (size_type r = dim; r > 0; --r) {
+            const size_type d = r - 1;
+            const auto first = static_cast<size_type>(
+                                   distance(knots_begin(d), knot_iters[d])) -
+                               order;
+            for (size_type j = 0; j <= order; ++j) {
+                const auto index = periodicity(d)
+                                       ? (first + j) % layout_dim.dim_size(d)
+                                       : first + j;
+                if CPP17_CONSTEXPR_ (order == 0) {
+                    evaluator.axis_offsets_[0][0] += index * stride;
+                } else {
+                    evaluator.axis_offsets_[d][j] = index * stride;
+                }
+            }
+            stride *= layout_dim.dim_size(d);
+        }
+        // Match the direct row evaluator's last-axis-fast accumulation order.
+        const MeshDimension<dim> local_dim(order + 1);
+        for (size_type i = 0; i < evaluator.coefficients_.size(); ++i) {
+            const auto indices = local_dim.dimwise_indices(i);
+            knot_type coefficient = 1;
+            for (size_type d = 0; d < dim; ++d) {
+                coefficient *= base_spline_values_1d[d][indices[d]];
+            }
+            evaluator.coefficients_[i] = coefficient;
+        }
+#endif
         return evaluator;
     }
 
+   public:
     // used mainly for testing
     PrecalculatedEvaluator pre_calc_coef(
         DimArray<std::tuple<knot_type, size_type>> coord_hint) const {
@@ -521,8 +614,6 @@ class BSpline {
         }
         return pre_calc_coef_helper(coord_deri_hint);
     }
-
-#endif
 
     /**
      * @brief Get spline value at given pairs of coordinate and position hint

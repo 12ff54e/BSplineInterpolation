@@ -66,11 +66,9 @@ void check_interpolation_points(
                                    "Checked interpolation value",
                                    Function::order, x, 0, ulps);
         }
-#ifdef INTP_CELL_LAYOUT
         intp_test::check_close(
             assertion, interpolation.eval_proxy({x})(interpolation), value,
             "Interpolation value proxy", Function::order, x, 0, ulps);
-#endif
         for (std::size_t derivative = 0; derivative <= Function::order + 1;
              ++derivative) {
             const auto deriv = expected(x, derivative);
@@ -83,13 +81,11 @@ void check_interpolation_points(
                     deriv, "Checked interpolation derivative", Function::order,
                     x, derivative, ulps);
             }
-#ifdef INTP_CELL_LAYOUT
             intp_test::check_close(assertion,
                                    interpolation.derivative_eval_proxy(
                                        {x}, {derivative})(interpolation),
                                    deriv, "Interpolation derivative proxy",
                                    Function::order, x, derivative, ulps);
-#endif
         }
     }
 }
@@ -352,14 +348,12 @@ void check_mixed_boundaries(Assertion& assertion) {
                         interpolation.derivative_at(coord, {derivative, 0}),
                         expected, "Mixed-axis boundary derivative", 2, xi,
                         derivative);
-#ifdef INTP_CELL_LAYOUT
                     intp_test::check_close(
                         assertion,
                         interpolation.derivative_eval_proxy(
                             coord, {derivative, 0})(interpolation),
                         expected, "Mixed-axis boundary proxy", 2, xi,
                         derivative);
-#endif
                 }
                 intp_test::check_close(assertion, interpolation.at(coord),
                                        {(1. + xi * xi) * (j % 2 ? -1. : 2.), 4},

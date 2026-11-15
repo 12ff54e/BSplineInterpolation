@@ -58,12 +58,6 @@ auto sort_coord(auto coords) {
 }
 
 int main() {
-#ifndef INTP_CELL_LAYOUT
-    assertion(0);
-    std::cout << "Evaluation proxy needs program compiled with "
-                 "`-DINTP_CELL_LAYOUT`.\n";
-#else
-
     using namespace intp;
 
     auto test_nDx = [&]<std::size_t... dim>(std::index_sequence<dim...>,
@@ -79,7 +73,7 @@ int main() {
 
         auto pn = point_nums;
 #ifndef INTP_PERIODIC_NO_DUMMY_POINT
-        for (std::size_t i = 0; i < mesh.size(); ++i) {
+        for (std::size_t i = 0; i < dimension; ++i) {
             pn[i] =
                 pn[i] + ((i + 1) % 2);  // 0th, 2nd, ... dimension is periodic
         }
@@ -276,6 +270,5 @@ int main() {
         ++dim;
     }
 
-#endif  // INTP_CELL_LAYOUT
     return 0;
 }

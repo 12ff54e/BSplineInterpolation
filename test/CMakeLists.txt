@@ -70,6 +70,17 @@ foreach(test ${regular_tests})
     message(STATUS ${test} " from source file " ${test_src_file})
 endforeach(test ${regular_tests})
 
+# Proxy APIs and the existing edge references must also work in row layout.
+foreach(name bspline interpolation interpolation-proxy-regression)
+    set(test ${name}-row-test)
+    add_executable(${test} src/${name}-test.cpp)
+    target_link_libraries(${test} PRIVATE BSplineInterpolation)
+    target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+    add_test(NAME intp-${test} COMMAND ${test})
+    set_tests_properties(intp-${test} PROPERTIES
+        LABELS "intp-regular;intp-proxy")
+endforeach()
+
 add_executable(bspline-polynomial-row-test src/bspline-polynomial-test.cpp)
 target_link_libraries(bspline-polynomial-row-test PRIVATE BSplineInterpolation)
 target_include_directories(bspline-polynomial-row-test PRIVATE
@@ -79,24 +90,35 @@ add_test(NAME intp-bspline-polynomial-row-test
 set_tests_properties(intp-bspline-polynomial-row-test PROPERTIES
     LABELS intp-regular)
 
-# Exercise both layouts in C++11 even though the other tests use C++20.
+# Exercise both layouts and periodic endpoint conventions in strict C++11.
 foreach(layout cell row)
-    set(test cxx11-${layout}-test)
-    add_executable(${test} src/cxx11-test.cpp)
-    set_target_properties(${test} PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_link_libraries(${test} PRIVATE BSplineInterpolation)
-    target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-    if(layout STREQUAL cell)
-        target_compile_definitions(${test} PRIVATE INTP_CELL_LAYOUT)
-    endif()
-    if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${test} PRIVATE -pedantic-errors)
-    endif()
-    add_test(NAME intp-${test} COMMAND ${test})
-    set_tests_properties(intp-${test} PROPERTIES LABELS "intp-regular;intp-cxx11")
+    foreach(endpoint implicit dummy)
+        if(endpoint STREQUAL dummy)
+            set(test cxx11-${layout}-dummy-test)
+        else()
+            set(test cxx11-${layout}-test)
+        endif()
+        add_executable(${test} src/cxx11-test.cpp)
+        set_target_properties(${test} PROPERTIES
+            CXX_STANDARD 11
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        target_link_libraries(${test} PRIVATE BSplineInterpolation)
+        target_include_directories(${test} PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}/include)
+        if(layout STREQUAL cell)
+            target_compile_definitions(${test} PRIVATE INTP_CELL_LAYOUT)
+        endif()
+        if(endpoint STREQUAL dummy)
+            target_compile_definitions(${test} PRIVATE INTP_CXX11_DUMMY_POINT)
+        endif()
+        if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${test} PRIVATE -pedantic-errors)
+        endif()
+        add_test(NAME intp-${test} COMMAND ${test})
+        set_tests_properties(intp-${test} PROPERTIES
+            LABELS "intp-regular;intp-cxx11;intp-proxy")
+    endforeach()
 endforeach()
 
 # Assertion settings must work independently of build type and NDEBUG.

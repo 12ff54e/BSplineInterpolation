@@ -47,6 +47,34 @@ InterpolationFunction<double, 2, 3, double> func(
 ```
 Note: this project follows [Semantic Version 2.0.0](https://semver.org/) so the interface will be compatible within one major version.
 
+### Reusable evaluation proxies
+
+`eval_proxy()` and `derivative_eval_proxy()` cache the work for a fixed query.
+Both methods are available with or without `INTP_CELL_LAYOUT`. For a 2D
+interpolation function:
+
+```cpp
+auto value_proxy = func.eval_proxy({x, y});
+auto dx_proxy = func.derivative_eval_proxy({x, y}, {1, 0});
+auto value = value_proxy(func);
+auto dx = dx_proxy(func);
+```
+
+`InterpolationFunctionTemplate` provides the same methods before values are
+supplied. Its value proxy also accepts separate coordinates, as in
+`geometry.eval_proxy(x, y)`. A proxy can evaluate new fields or scaled controls
+on the same grid without recomputing its weights.
+
+Reuse requires matching knots, periodicity, and control-grid dimensions.
+Proxies check the control-grid dimensions and throw `std::invalid_argument`
+for a shape mismatch or released controls. The caller must ensure matching
+knots and periodicity. Proxies still use controls when polynomial coefficients
+are present, and cannot evaluate after `release_control_points()`.
+
+The default row layout caches per-axis control offsets, including strides and
+periodic wrapping. Cell layout reads a contiguous control block. Both cache
+the tensor-product weights; order-zero row proxies need only one control offset.
+
 ### Optional polynomial coefficients
 
 `BSpline` and `InterpolationFunction` evaluate from control points by default.

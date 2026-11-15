@@ -13,6 +13,40 @@ void check_close(double actual, double expected, Assertion& assertion) {
 }
 
 template <typename Spline>
+void check_proxy(
+    const Spline& spline,
+    const Spline& reference,
+    const typename Spline::template DimArray<std::pair<double, std::size_t>>&
+        coords,
+    Assertion& assertion) {
+    typename Spline::template DimArray<
+        std::tuple<double, std::size_t, std::size_t>>
+        hints;
+    for (std::size_t d = 0; d < Spline::dim; ++d) {
+        hints[d] =
+            std::make_tuple(coords[d].first, Spline::order, coords[d].second);
+    }
+    const auto proxy = reference.pre_calc_coef_helper(hints);
+    check_close(proxy(reference), reference.derivative_at(coords), assertion);
+    if (spline.control_points().size() != 0) {
+        check_close(proxy(spline), spline.derivative_at(coords), assertion);
+    } else {
+        const auto after_release = spline.pre_calc_coef_helper(hints);
+        for (const auto& evaluator : {proxy, after_release}) {
+            bool rejected = false;
+            try {
+                evaluator(spline);
+            } catch (const std::invalid_argument&) { rejected = true; }
+            assertion(rejected, "Proxies must reject released control points");
+        }
+#ifndef INTP_CELL_LAYOUT
+        check_close(after_release(reference), reference.derivative_at(coords),
+                    assertion);
+#endif
+    }
+}
+
+template <typename Spline>
 void check_splines(const Spline& actual,
                    const Spline& expected,
                    Assertion& assertion) {
@@ -20,6 +54,15 @@ void check_splines(const Spline& actual,
     const intp::MeshDimension<Spline::dim> samples(fractions.size());
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto indices = samples.dimwise_indices(i);
+        // Sample the added proxy checks on diagonals and lines through the
+        // middle sample. Keep the full Cartesian polynomial checks below.
+        bool diagonal = true;
+        std::size_t off_center = 0;
+        for (std::size_t d = 0; d < Spline::dim; ++d) {
+            diagonal = diagonal && indices[d] == indices[0];
+            off_center += indices[d] != fractions.size() / 2;
+        }
+        const bool check_proxies = diagonal || off_center <= 1;
         typename Spline::template DimArray<double> coords;
         typename Spline::template DimArray<std::pair<double, std::size_t>>
             derivatives;
@@ -30,17 +73,26 @@ void check_splines(const Spline& actual,
             derivatives[d] = {coords[d], 0};
         }
         check_close(actual(coords), expected(coords), assertion);
+        if (check_proxies) {
+            check_proxy(actual, expected, derivatives, assertion);
+        }
         for (std::size_t d = 0; d < Spline::dim; ++d) {
             for (std::size_t n = 1; n <= Spline::order + 1; ++n) {
                 derivatives[d].second = n;
                 check_close(actual.derivative_at(derivatives),
                             expected.derivative_at(derivatives), assertion);
+                if (check_proxies) {
+                    check_proxy(actual, expected, derivatives, assertion);
+                }
             }
             derivatives[d].second = 0;
         }
         for (auto& derivative : derivatives) { derivative.second = 1; }
         check_close(actual.derivative_at(derivatives),
                     expected.derivative_at(derivatives), assertion);
+        if (check_proxies) {
+            check_proxy(actual, expected, derivatives, assertion);
+        }
     }
 }
 

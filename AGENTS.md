@@ -44,15 +44,19 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The current suite has 43 regular tests and four speed tests. Focused labels
-include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`, and
-`intp-logger`. Logger tests cover C++11, multiple translation units, inline
-and separate compilation, three compile-time logging thresholds, and the
-library adapter's switch, include-order, assertion, and sink contracts.
+The current suite has 48 regular tests and four speed tests. Focused labels
+include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`,
+`intp-logger`, and `intp-proxy`. Proxy checks cover both layouts and periodic
+endpoint conventions, strict C++11, template-created proxies, mixed derivatives,
+generic values and coordinates, and control-point release. Logger tests cover
+C++11, multiple translation units, inline and separate compilation, three
+compile-time logging thresholds, and the library adapter's switch, include-order,
+assertion, and sink contracts.
 The assertion tests cover five settings with `NDEBUG` both defined and absent.
 Allocator tests cover both layouts, serial and parallel execution, and both
 allocator propagation policies. Check `test/CMakeLists.txt` when adding or
-changing coverage.
+changing coverage. Allow several minutes for the row polynomial/proxy test
+in Debug with sanitizers.
 
 The interpolation edge tests still skip nonperiodic, nonuniform degree-zero
 construction, with a comment that the constructor needs a fix. Passing the
@@ -99,9 +103,16 @@ recursion. Periodic coordinates wrap per dimension. Derivatives combine
 differentiated basis weights with controls unless polynomial form is present.
 
 `INTP_CELL_LAYOUT` stores overlapping blocks of `(O + 1)^D` controls for
-contiguous reads. Its `PrecalculatedEvaluator`, `eval_proxy()`, and
-`derivative_eval_proxy()` cache weights for reuse with compatible splines.
-These proxies depend on control points and are available only with cell layout.
+contiguous reads. `PrecalculatedEvaluator`, `eval_proxy()`, and
+`derivative_eval_proxy()` are available in both layouts. Row proxies cache
+`D * (O + 1)` wrapped, stride-weighted control offsets and combine them through
+nested loops in last-axis-fast order. Order-zero row proxies store one flat
+offset. Both layouts cache tensor-product weights in the coordinate type.
+Template-created row proxies use the normalized control-grid dimensions;
+do not infer these dimensions from periodic knot counts. Proxies require
+matching knots, periodicity, and control-grid dimensions. They check shape and
+control availability before returning even an above-order zero derivative;
+matching knots and periodicity remain caller preconditions.
 
 `generate_polynomial_form()` stores per-cell coefficients for values and
 derivatives in either layout. `release_control_points()` can then free the
@@ -127,7 +138,7 @@ them undefined unless supplied by the consumer or implied by another switch.
 | `INTP_CUSTOM_PARALLEL_BACKEND` | Consumer supplies `intp::parallel_for`; requires `INTP_MULTITHREAD` to enable parallel spline work. |
 | `INTP_CUSTOM_ALLOCATOR` | Consumer supplies `intp::BufferAllocator<T>` for selected spline buffers. |
 | `INTP_PERIODIC_NO_DUMMY_POINT` | Periodic input omits the repeated endpoint. |
-| `INTP_CELL_LAYOUT` | Stores redundant cell controls and enables evaluation proxies. |
+| `INTP_CELL_LAYOUT` | Stores redundant cell controls for contiguous evaluation. |
 
 The test CMake file defines `INTP_PERIODIC_NO_DUMMY_POINT` for all targets,
 `INTP_DEBUG` for Debug/RelWithDebInfo, and `INTP_MULTITHREAD` for Release.

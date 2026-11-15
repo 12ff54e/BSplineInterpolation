@@ -283,7 +283,6 @@ class InterpolationFunction {
 
     static constexpr size_type get_order() { return order; }
 
-#ifdef INTP_CELL_LAYOUT
     typename spline_type::PrecalculatedEvaluator eval_proxy(
         DimArray<coord_type> coords) const {
         DimArray<size_type> derivatives;
@@ -298,7 +297,6 @@ class InterpolationFunction {
         return spline().pre_calc_coef_helper(add_derivative_hint_for_spline(
             util::make_index_sequence<dim>{}, coords, derivatives));
     }
-#endif  // INTP_CELL_LAYOUT
 
    private:
     spline_type spline_;
