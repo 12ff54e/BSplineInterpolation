@@ -216,6 +216,28 @@ class InterpolationFunctionTemplate {
     using eval_proxy_t = std::function<val_type(const function_type&)>;
 #endif
 
+    // Geometry-only spline and factored systems used for every value field.
+    const typename function_type::spline_type& geometry_spline() const {
+        require_geometry_();
+        return base_.spline();
+    }
+
+    template <typename Visitor>
+    void visit_factors(size_type axis, Visitor&& visitor) const {
+        require_geometry_();
+        if (axis >= dim) { throw std::out_of_range("Interpolation axis"); }
+#if __cplusplus >= 201703L
+        std::visit([&](const auto& solver) { visitor(solver.factors()); },
+                   solvers_[axis]);
+#else
+        if (base_.periodicity(axis)) {
+            visitor(solvers_[axis].periodic->factors());
+        } else {
+            visitor(solvers_[axis].aperiodic->factors());
+        }
+#endif
+    }
+
    private:
     using base_solver_type = BandLU<BandMatrix<coord_type>>;
     using extended_solver_type = BandLU<ExtendedBandMatrix<coord_type>>;
