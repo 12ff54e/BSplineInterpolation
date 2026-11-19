@@ -364,7 +364,7 @@ class InterpolationFunction {
 #ifdef INTP_PERIODIC_NO_DUMMY_POINT
         if (periodicity(dim_ind)) { ++n; }
 #endif
-        if (n < 2 || (periodicity(dim_ind) ? n - 1 <= order / 2 : n <= order)) {
+        if (n < 2 || (!periodicity(dim_ind) && n <= order)) {
             throw std::invalid_argument(
                 "Too few samples for interpolation order");
         }

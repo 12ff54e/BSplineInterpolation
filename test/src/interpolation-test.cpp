@@ -213,8 +213,11 @@ void check_interpolation_edges(Assertion& assertion) {
         }
     }
 
-    for (const std::size_t count : {std::max(std::size_t{2}, degree + 1),
-                                    std::size_t{8}, std::size_t{13}}) {
+    std::vector<std::size_t> periodic_counts{8, 13};
+    for (std::size_t n = 1; n <= std::max(std::size_t{2}, degree + 1); ++n) {
+        periodic_counts.push_back(n);
+    }
+    for (const std::size_t count : periodic_counts) {
         for (const bool uniform : {true, false}) {
             std::vector<T> coords(count + 1), values(count);
             for (std::size_t i = 0; i <= count; ++i) {

@@ -11,7 +11,8 @@ namespace intp {
 
 /**
  * @brief Base class of band matrix LU solver. The actual solver should inherits
- * from it and implement corresponding impl methods, per the CRTP.
+ * from it and implement corresponding impl methods, per the CRTP. The
+ * unpivoted factorization requires a nonzero pivot at every elimination step.
  */
 template <template <typename> class Solver, typename Matrix>
 class BandLUBase : public util::CRTP<Solver<Matrix>> {
@@ -289,7 +290,7 @@ class BandLU<ExtendedBandMatrix<Ts...>>
 
             // right side bands
             if (j > n - p - 1) {
-                for (size_type i = 0; i < j - q; ++i) {
+                for (size_type i = 0; i + q < j; ++i) {
                     iter[static_cast<ind_type>(i)] -=
                         lu_store_.side_bands_val(i, j) *
                         iter[static_cast<ind_type>(j)];

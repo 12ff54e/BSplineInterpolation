@@ -262,7 +262,10 @@ class InterpolationFunctionTemplate {
             bool periodic = base_.periodicity(d);
             bool uniform = base_.uniform(d);
             auto mat_dim = mesh_dimension_.dim_size(d);
-            auto band_width = periodic ? order / 2 : order == 0 ? 0 : order - 1;
+            const auto shift = periodic ? order / 2 : 0;
+            const auto band_width = periodic     ? std::min(shift, mat_dim - 1)
+                                    : order == 0 ? 0
+                                                 : order - 1;
 
 #if __cplusplus >= 201703L
             std::variant<typename base_solver_type::matrix_type,
@@ -357,20 +360,20 @@ class InterpolationFunctionTemplate {
                                                                  : order + 1;
                 for (size_type j = 0; j < s_num; ++j) {
 #if __cplusplus >= 201703L
-                    const size_type row = (i + (periodic ? band_width : 0)) %
-                                          mesh_dimension_.dim_size(d);
+                    const size_type row =
+                        (i + shift) % mesh_dimension_.dim_size(d);
                     const size_type col =
                         (knot_ind - order + j) % mesh_dimension_.dim_size(d);
                     std::visit(
                         [&](auto& m) {
-                            m(row, col) = base_spline_vals_per_dim[d][j];
+                            m(row, col) += base_spline_vals_per_dim[d][j];
                         },
                         coef_mat);
 #else
                     if (periodic) {
-                        coef_mat((i + band_width) % mesh_dimension_.dim_size(d),
+                        coef_mat((i + shift) % mesh_dimension_.dim_size(d),
                                  (knot_ind - order + j) %
-                                     mesh_dimension_.dim_size(d)) =
+                                     mesh_dimension_.dim_size(d)) +=
                             base_spline_vals_per_dim[d][j];
                     } else {
                         coef_mat.main_bands_val(i, knot_ind - order + j) =
@@ -379,9 +382,8 @@ class InterpolationFunctionTemplate {
 #endif
                     INTP_LOG_TRACE(
                         "{",
-                        periodic
-                            ? (i + band_width) % mesh_dimension_.dim_size(d)
-                            : i,
+                        periodic ? (i + shift) % mesh_dimension_.dim_size(d)
+                                 : i,
                         ", ",
                         (knot_ind - order + j) % mesh_dimension_.dim_size(d),
                         "} -> ", base_spline_vals_per_dim[d][j]);
