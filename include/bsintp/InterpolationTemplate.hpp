@@ -90,6 +90,21 @@ class InterpolationFunctionTemplate {
         build_solver_();
     }
 
+    InterpolationFunctionTemplate(const InterpolationFunctionTemplate&) =
+        default;
+    InterpolationFunctionTemplate(InterpolationFunctionTemplate&&) = default;
+    InterpolationFunctionTemplate& operator=(InterpolationFunctionTemplate&&) =
+        default;
+
+    InterpolationFunctionTemplate& operator=(
+        const InterpolationFunctionTemplate& other) {
+        if (this != &other) {
+            // Publish dimensions, knots and all axis factors as one geometry.
+            *this = InterpolationFunctionTemplate(other);
+        }
+        return *this;
+    }
+
     /**
      * @brief Construct a new 1D Interpolation Function Template object.
      *
