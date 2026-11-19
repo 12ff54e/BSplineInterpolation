@@ -30,7 +30,9 @@ INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
     const U remainder =
         delta >= U{} && delta < period ? delta : std::fmod(delta, period);
     U wrapped = lower + remainder;
-    if (remainder < U{}) {
+    // fmod returns negative zero at a negative whole period. Keep the
+    // established addition order at that seam before clamping to upper.
+    if (delta < U{}) {
         wrapped = std::isfinite(wrapped) ? wrapped + period
                                          : lower + (remainder + period);
     }

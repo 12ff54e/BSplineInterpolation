@@ -406,6 +406,33 @@ void check_raw_periodic() {
     }
 }
 
+void check_float_periodic_seam() {
+    using S = intp::BSpline<float, 1, 0, float>;
+    const float lower = -2.25f, upper = std::nextafter(1.75f, 2.f);
+    // upper-lower rounds to four. Adding that period to lower rounds just
+    // below upper, in the last cell, at a negative whole-period shift.
+    std::vector<float> knots{lower, 0.f, upper};
+    S::ControlPointContainer controls(2);
+    controls(0) = 2.f;
+    controls(1) = 5.f;
+    S spline({{true}}, std::move(controls), intp::util::get_range(knots));
+    std::vector<Query<float, 1>> queries;
+    for (int shift : {-3, -1, 0, 1, 3}) {
+        queries.push_back({{lower + shift * (upper - lower)}, {0}});
+    }
+    Batch<float, 1, float> batch(queries);
+    DeviceSpline<float, 1, 0, float> owner(spline);
+    const auto results = batch.run(owner.view());
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        check_status(results[i], Status::success);
+        const float expected = i < 2 ? 5.f : 2.f;
+        near(results[i].value, expected, 0.,
+             "negative whole-period float seam");
+        near(spline(S::DimArray<double>{{queries[i].coordinates[0]}}), expected,
+             0., "host whole-period float seam");
+    }
+}
+
 struct Pair {
     double x, y;
     __host__ __device__ Pair& operator+=(Pair p) {
@@ -484,6 +511,7 @@ int main() {
         check_mixed_axes();
         check_raw_periodic<0>();
         check_raw_periodic<2>();
+        check_float_periodic_seam();
         check_vector_4d();
 #endif
     } catch (const std::exception& error) {
