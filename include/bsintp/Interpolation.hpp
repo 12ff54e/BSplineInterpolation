@@ -458,7 +458,7 @@ class InterpolationFunction {
             for (size_type i = order + n; i < xs.size(); ++i) {
                 xs[i] = xs[i - (n - 1)] + period;
             }
-        } else if (order == 0) {
+        } else if CPP17_CONSTEXPR_ (order == 0) {
             xs.front() = input_coord.front();
             for (size_type i = 1; i < n; ++i) {
                 xs[i] = coord_type{.5} * (input_coord[i - 1] + input_coord[i]);

@@ -14,7 +14,14 @@
 // NDEBUG does not control library assertions. An enabled assertion evaluates
 // its condition once and its message only on failure. A disabled assertion
 // discards both arguments, so neither may carry required side effects.
-#ifdef INTP_ENABLE_ASSERT
+#if defined(INTP_ENABLE_ASSERT) && defined(__CUDA_ARCH__)
+// Device code cannot throw a host exception. Discard the host-only message
+// expression and report a failed kernel at the next CUDA synchronization.
+#define INTP_ASSERT(condition, message) \
+    do {                                \
+        if (!(condition)) { __trap(); } \
+    } while (false)
+#elif defined(INTP_ENABLE_ASSERT)
 #include <stdexcept>
 
 #define INTP_ASSERT(condition, message)                          \

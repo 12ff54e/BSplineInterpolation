@@ -1,6 +1,7 @@
 #ifndef INTP_CUDA_SPLINE_VIEW_CUH
 #define INTP_CUDA_SPLINE_VIEW_CUH
 
+#include "../Assert.hpp"
 #include "../detail/Basis.hpp"
 
 #include <cmath>
@@ -80,6 +81,7 @@ struct SplineView {
 
     INTP_DETAIL_HOST_DEVICE T derivative(const U* coordinates,
                                          const std::size_t* orders) const {
+        INTP_ASSERT(controls && coordinates, "Missing CUDA evaluation input");
         for (std::size_t d = 0; orders && d < D; ++d) {
             if (orders[d] > O) { return T{}; }
         }
