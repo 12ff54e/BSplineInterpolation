@@ -129,10 +129,12 @@ A self-hosted GitHub Actions runner labelled `gpu` can run the same tests
 through the CUDA workflow. Manual dispatch runs the job. Set repository
 variable `BSPLINE_GPU_CI=true` to run it on pushes to `main` or `cuda-port`.
 
-
 For the correctness-checked speed tests, configure a Release build, build
 `bspline-cuda-benchmark`, and run the executable without arguments. It emits
 CSV with CPU and GPU medians, query ordering, batch and mesh size, and peak
 device payload. `--check` runs only its numerical oracles and `--quick` runs a
 shorter timed sweep. Run timings on an idle GPU. Compare the resident kernel
 and the round trip including transfers separately.
+
+The [performance report](cuda-performance.md) includes CPU and GPU results,
+the tested revisions and the raw benchmark CSV files.

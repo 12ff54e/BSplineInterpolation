@@ -6,7 +6,7 @@ This library use B-spline to interpolate given data of any dimension on a Cartes
 
 ## Prerequisites
 
-The CPU library requires C++11. The optional CUDA evaluation backend requires
+The CPU library requires C++11. The optional CUDA backend requires
 a CUDA C++17 compiler. CMake is used for packaging and running tests.
 
 ## How to use
@@ -56,6 +56,8 @@ The optional CUDA backend can construct splines directly from samples on the
 GPU, reuse geometry for multiple fields, and generate polynomial coefficients.
 It can also upload an existing CPU spline. The [CUDA guide](docs/cuda.md)
 covers construction, both evaluation representations and stream lifetimes.
+The [performance report](docs/cuda-performance.md) compares CPU and GPU
+construction, resident queries and host-to-host round trips.
 
 Upload a row-layout spline once and pass its view by value to kernels. Each
 thread can evaluate values or mixed derivatives at its own coordinates.
