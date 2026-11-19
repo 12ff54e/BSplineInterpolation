@@ -1,3 +1,4 @@
+#include <bsintp/Interpolation.hpp>
 #include <bsintp/cuda/Polynomial.cuh>
 
 #include <array>
@@ -157,6 +158,274 @@ void uploaded_bilinear() {
                 cudaErrorInvalidValue,
         "polynomial batch arguments");
 }
+void mixed_periodic_field() {
+    using Field = intp::InterpolationFunction<double, 2, 2, float>;
+    const std::array<float, 6> ygrid{{0, .125f, .625f, 1.5f, 2, 3}};
+    constexpr std::size_t ny = 5
+#ifndef INTP_PERIODIC_NO_DUMMY_POINT
+                               + 1
+#endif
+        ;
+    intp::Mesh<double, 2> samples(6, ny);
+    for (std::size_t i = 0; i < 6; ++i) {
+        for (std::size_t j = 0; j < ny; ++j) {
+            samples(i, j) = (i * i + 3.) * (.1 + (j % 5) * (j % 5));
+        }
+    }
+    Field field({{false, true}}, samples, std::make_pair(-1.f, 2.f),
+                intp::util::get_range(ygrid));
+    using Owner = DevicePolynomial<double, 2, 2, float>;
+    Stream stream;
+    // Include both adjacent representable coordinates at each knot, including
+    // periodic padding, and extrapolation on the nonperiodic axis.
+    std::vector<float> coordinates;
+    std::vector<std::size_t> orders;
+    for (auto k = field.spline().knots_begin(1);
+         k != field.spline().knots_end(1); ++k) {
+        for (const float y : {std::nextafter(*k, -10.f), *k,
+                              std::nextafter(*k, 10.f), *k + 9.f, *k - 12.f}) {
+            for (std::size_t dx = 0; dx <= 2; ++dx) {
+                for (std::size_t dy = 0; dy <= 2; ++dy) {
+                    coordinates.push_back(dx == 0   ? 2.3f
+                                          : dx == 1 ? 1.5f
+                                                    : -.125f);
+                    coordinates.push_back(y);
+                    orders.push_back(dx);
+                    orders.push_back(dy);
+                }
+            }
+        }
+    }
+    const auto n = coordinates.size() / 2;
+    Managed<float> x(2 * n);
+    Managed<std::size_t> d(2 * n);
+    Managed<double> v(n), dv(n);
+    std::copy(coordinates.begin(), coordinates.end(), x.p);
+    std::copy(orders.begin(), orders.end(), d.p);
+    auto verify = [&](const Owner& owner) {
+        detail::check_cuda(evaluate_batch(owner.view(), x.p, v.p, n, stream),
+                           "mixed polynomial values");
+        detail::check_cuda(
+            derivative_batch(owner.view(), x.p, d.p, dv.p, n, stream),
+            "mixed polynomial derivatives");
+        stream.sync();
+        for (std::size_t i = 0; i < n; ++i) {
+            const Field::DimArray<float> point{{x.p[2 * i], x.p[2 * i + 1]}};
+            const Field::DimArray<std::size_t> partial{
+                {d.p[2 * i], d.p[2 * i + 1]}};
+            near(v.p[i], field(point), 8e-5, "mixed knots CPU compact values");
+            near(dv.p[i], field.derivative(point, partial), 1.5e-3,
+                 "mixed knots CPU compact derivatives");
+        }
+    };
+#ifndef INTP_CELL_LAYOUT
+    Owner generated;
+    {
+        DeviceSpline<double, 2, 2, float> gpu(field.spline());
+        generated.generate(gpu.view(), stream);
+        stream.sync();
+    }
+    verify(generated);  // the compact snapshot and its knots are gone
+#endif
+    auto host = field;
+    host.generate_polynomial_form();
+    host.release_control_points();
+    Owner uploaded(host.spline());
+    verify(uploaded);
+}
+
+void repeated_knots() {
+    // Two disjoint quadratic Bezier segments share a triple knot. The two
+    // zero-width spans between them must never be selected.
+    Managed<double> k(9), c(6), x(7), out(7);
+    const double knots[] = {0, 0, 0, 1, 1, 1, 3, 3, 3};
+    const double ctrl[] = {1, 2, 4, 10, 7, 6};
+    std::copy_n(knots, 9, k.p);
+    std::copy_n(ctrl, 6, c.p);
+    const double points[] = {
+        -.5, 0, std::nextafter(1., 0.), 1., std::nextafter(1., 2.), 3., 4.};
+    std::copy_n(points, 7, x.p);
+    Managed<std::size_t> orders(7);
+    SplineView<double, 1, 2> src{c.p, {{k.p, 9, 6, 1, 0., 3., false}}};
+    DevicePolynomial<double, 1, 2> owner;
+    Stream stream;
+    owner.generate(src, stream);
+    for (std::size_t d = 0; d <= 3; ++d) {
+        std::fill_n(orders.p, 7, d);
+        detail::check_cuda(
+            derivative_batch(owner.view(), x.p, orders.p, out.p, 7, stream),
+            "repeated knots");
+        stream.sync();
+        for (std::size_t i = 0; i < 7; ++i) {
+            const double z = x.p[i], t = (z - 1) / 2;
+            const double expected = z < 1 ? (d == 0   ? (1 + z) * (1 + z)
+                                             : d == 1 ? 2 * (1 + z)
+                                             : d == 2 ? 2
+                                                      : 0)
+                                          : (d == 0   ? 10 - 6 * t + 2 * t * t
+                                             : d == 1 ? -3 + 2 * t
+                                             : d == 2 ? 1
+                                                      : 0);
+            near(out.p[i], expected, 4e-13, "repeated knot polynomial");
+        }
+    }
+}
+
+struct Pair {
+    double a, b;
+    __host__ __device__ Pair& operator+=(Pair x) {
+        a += x.a;
+        b += x.b;
+        return *this;
+    }
+};
+__host__ __device__ Pair operator*(double s, Pair x) {
+    return {s * x.a, s * x.b};
+}
+
+void vector_and_reuse() {
+    // One sparse-stride 4-D multilinear control field. Only multiplication
+    // on the left and accumulation are supplied by the custom value type.
+    constexpr std::size_t D = 4;
+    Managed<Pair> c(32), out(2);
+    Managed<double> k(4), x(2 * D);
+    Managed<std::size_t> orders(2 * D);
+    k.p[0] = k.p[1] = 0;
+    k.p[2] = k.p[3] = 1;
+    for (std::size_t i = 0; i < 16; ++i) {
+        const double a = (i >> 3) & 1, b = (i >> 2) & 1, h = (i >> 1) & 1,
+                     j = i & 1;
+        c.p[2 * i] = {a * b * h * j, 1 + 2 * a + 3 * j * b};
+    }
+    for (std::size_t i = 0; i < 2 * D; ++i) {
+        x.p[i] = (i % D + 1) * .2;
+        orders.p[i] = i < D ? 0 : 1;
+    }
+    SplineView<Pair, D, 1> src{};
+    src.controls = c.p;
+    for (std::size_t d = 0; d < D; ++d) {
+        src.axes[d] = {k.p, 4, 2, 2u << (D - 1 - d), 0., 1., false};
+    }
+    DevicePolynomial<Pair, D, 1> owner;
+    Stream stream;
+    const Pair* first = nullptr;
+    for (int pass = 1; pass <= 2; ++pass) {
+        owner.generate(src, stream);
+        const auto view = owner.view();
+        if (pass == 1) {
+            first = view.coefficients;
+        } else {
+            require(view.coefficients == first,
+                    "equal geometry reuses polynomial output");
+        }
+        detail::check_cuda(
+            derivative_batch(view, x.p, orders.p, out.p, 2, stream),
+            "4D vector field");
+        stream.sync();
+        near(out.p[0].a, pass * .2 * .4 * .6 * .8, 2e-14, "vector value a");
+        near(out.p[0].b, pass * (1 + 2 * .2 + 3 * .8 * .4), 2e-14,
+             "vector value b");
+        near(out.p[1].a, pass, 2e-14, "fourth mixed derivative");
+        near(out.p[1].b, 0, 2e-14, "zero component in fourth mixed derivative");
+        for (std::size_t i = 0; i < 16; ++i) { c.p[2 * i] = 2. * c.p[2 * i]; }
+    }
+    auto broken = src;
+    broken.axes[1].stride = std::numeric_limits<std::size_t>::max();
+    bool rejected = false;
+    try {
+        owner.generate(broken, stream);
+    } catch (const std::length_error&) { rejected = true; }
+    require(rejected && owner.view().coefficients == first,
+            "source address overflow preserves snapshot");
+}
+
+void high_order() {
+    // Degree seven Bernstein controls for t^7 on [-2,2]. This tests the
+    // normalized basis conversion and seventh derivative independently.
+    constexpr std::size_t O = 7;
+    Managed<double> k(2 * (O + 1)), c(O + 1), x(6), out(6);
+    Managed<std::size_t> orders(6);
+    std::fill_n(k.p, O + 1, -2.);
+    std::fill_n(k.p + O + 1, O + 1, 2.);
+    std::fill_n(c.p, O + 1, 0.);
+    c.p[O] = 1.;
+    for (std::size_t i = 0; i < 6; ++i) {
+        x.p[i] = -2. + i;
+        orders.p[i] = i == 5 ? 7 : i;
+    }
+    SplineView<double, 1, O> src{c.p,
+                                 {{k.p, 2 * (O + 1), O + 1, 1, -2, 2, false}}};
+    DevicePolynomial<double, 1, O> owner;
+    Stream stream;
+    owner.generate(src, stream);
+    detail::check_cuda(
+        derivative_batch(owner.view(), x.p, orders.p, out.p, 6, stream),
+        "degree seven");
+    stream.sync();
+    for (std::size_t i = 0; i < 6; ++i) {
+        const auto r = orders.p[i];
+        double factor = 1;
+        for (std::size_t j = 0; j < r; ++j) { factor *= (O - j) / 4.; }
+        near(out.p[i],
+             factor * std::pow((x.p[i] + 2) / 4., static_cast<int>(O - r)),
+             2e-14, "seventh degree analytic polynomial");
+    }
+}
+void extreme_spans() {
+    Stream stream;
+    Managed<double> k(4), c(2), x(3), out(3);
+    Managed<std::size_t> d(3);
+    const double big = std::numeric_limits<double>::max();
+    c.p[0] = 0;
+    c.p[1] = 2;
+    // A linear field with a width beyond DBL_MAX still has a finite
+    // midpoint and a nonzero, representable subnormal derivative.
+    k.p[0] = k.p[1] = -big;
+    k.p[2] = k.p[3] = big;
+    x.p[0] = -big;
+    x.p[1] = 0;
+    x.p[2] = big;
+    std::fill_n(d.p, 3, 1);
+    DevicePolynomial<double, 1, 1> linear;
+    SplineView<double, 1, 1> wide{c.p, {{k.p, 4, 2, 1, -big, big, false}}};
+    linear.generate(wide, stream);
+    detail::check_cuda(evaluate_batch(linear.view(), x.p, out.p, 3, stream),
+                       "extreme span values");
+    stream.sync();
+    for (int i = 0; i < 3; ++i) {
+        near(out.p[i], i, 3e-15, "wide interval linear");
+    }
+    detail::check_cuda(
+        derivative_batch(linear.view(), x.p, d.p, out.p, 3, stream),
+        "extreme span derivatives");
+    stream.sync();
+    for (int i = 0; i < 3; ++i) {
+        near(out.p[i] * big, 1., 3e-15, "wide interval slope");
+    }
+
+    // Exact powers of two make representable grid coordinates and residues
+    // even though x-lower overflows for x at the opposite end of double.
+    const double step = std::ldexp(1., 1021);
+    k.p[0] = -7 * step;
+    k.p[1] = -6 * step;
+    k.p[2] = -5 * step;
+    c.p[0] = 23;
+    c.p[1] = -17;
+    x.p[0] = 6 * step;
+    x.p[1] = 7 * step;
+    x.p[2] = -5 * step;
+    SplineView<double, 1, 0> periodic{c.p,
+                                      {{k.p, 3, 2, 1, k.p[0], k.p[2], true}}};
+    DevicePolynomial<double, 1, 0> constant;
+    constant.generate(periodic, stream);
+    detail::check_cuda(evaluate_batch(constant.view(), x.p, out.p, 3, stream),
+                       "extreme periodic values");
+    stream.sync();
+    near(out.p[0], -17, 0, "odd extreme shift");
+    near(out.p[1], 23, 0, "even extreme shift");
+    near(out.p[2], 23, 0, "extreme upper bound wraps");
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +439,11 @@ int main() {
         }
         intp::cuda::detail::check_cuda(status, "count CUDA devices");
         uploaded_bilinear();
+        repeated_knots();
+        vector_and_reuse();
+        high_order();
+        extreme_spans();
+        mixed_periodic_field();
         std::cout << "CUDA polynomial tests passed\n";
         return 0;
     } catch (const std::exception& e) {

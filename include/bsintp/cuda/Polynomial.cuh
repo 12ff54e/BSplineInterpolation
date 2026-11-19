@@ -52,7 +52,8 @@ struct PolynomialView {
 
     INTP_DETAIL_HOST_DEVICE T derivative(const U* coordinates,
                                          const std::size_t* orders) const {
-        U t[D]{}, width[D]{};
+        U t[D]{};
+        const U* spans[D]{};
         std::size_t offset = 0, power_stride = 1;
         for (std::size_t d = 0; d < D; ++d) {
             if (orders && orders[d] > O) { return T{}; }
@@ -63,21 +64,38 @@ struct PolynomialView {
             const auto span = detail::find_span<O>(a, x);
             offset += (span - O) * a.stride;
             if constexpr (O > 0) {
-                t[d] = detail::interval_ratio(x, a.knots[span],
-                                              a.knots[span + 1], a.knots[span]);
-                width[d] = a.knots[span + 1] - a.knots[span];
-                if (!std::isfinite(width[d])) {
-                    // Tag a half-width with a minus sign when the full
-                    // positive width is larger than U can represent.
-                    width[d] =
-                        U{0.5} * a.knots[span] - U{0.5} * a.knots[span + 1];
-                }
+                spans[d] = a.knots + span;
+                t[d] = detail::interval_ratio(x, spans[d][0], spans[d][1],
+                                              spans[d][0]);
                 if (d > 0) { power_stride *= O + 1; }
             }
         }
         if constexpr (O == 0) { return coefficients[offset]; }
-        return horner<D - 1>(coefficients + offset, power_stride, orders, t,
-                             width);
+        T result =
+            horner<D - 1>(coefficients + offset, power_stride, orders, t);
+        for (std::size_t d = 0; orders && d < D; ++d) {
+            if (!orders[d]) { continue; }
+            const U width = spans[d][1] - spans[d][0];
+            for (std::size_t j = 0; j < orders[d]; ++j) {
+                if (!std::isfinite(width)) {
+                    const U half = U{0.5} * spans[d][1] - U{0.5} * spans[d][0];
+                    result = (U{0.5} / half) * result;
+                } else if constexpr (std::is_arithmetic<T>::value) {
+                    result /= width;
+                } else {
+                    const U factor = U{1} / width;
+                    if (std::isfinite(factor)) {
+                        result = factor * result;
+                    } else {
+                        // Custom values need only scalar multiplication. Two
+                        // finite factors also handle a subnormal span width.
+                        const U s = U{1} / std::sqrt(width);
+                        result = s * (s * result);
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     INTP_DETAIL_HOST_DEVICE EvaluationStatus value_at(const U* x,
@@ -98,8 +116,7 @@ struct PolynomialView {
     INTP_DETAIL_HOST_DEVICE T horner(const T* block,
                                      std::size_t stride,
                                      const std::size_t* orders,
-                                     const U (&t)[D],
-                                     const U (&width)[D]) const {
+                                     const U (&t)[D]) const {
         const auto r = orders ? orders[d] : 0;
         T sum{};
         for (std::size_t p = O + 1; p-- > r;) {
@@ -108,7 +125,7 @@ struct PolynomialView {
                 term = block[p];
             } else {
                 term = horner<d - 1>(block + p * stride, stride / (O + 1),
-                                     orders, t, width);
+                                     orders, t);
             }
             for (std::size_t j = 0; j < r; ++j) {
                 term = static_cast<U>(p - j) * term;
@@ -118,26 +135,6 @@ struct PolynomialView {
             } else {
                 sum = t[d] * sum;
                 sum += term;
-            }
-        }
-        for (std::size_t j = 0; j < r; ++j) {
-            if constexpr (std::is_arithmetic<T>::value) {
-                if (width[d] < U{}) {
-                    sum = (sum / -width[d]) * U{0.5};
-                } else {
-                    sum /= width[d];
-                }
-            } else {
-                const U factor =
-                    width[d] < U{} ? U{-0.5} / width[d] : U{1} / width[d];
-                if (std::isfinite(factor)) {
-                    sum = factor * sum;
-                } else {
-                    // Split an overflowing reciprocal across two finite
-                    // multiplications for vector types without division.
-                    const U s = std::numeric_limits<U>::max();
-                    sum = (U{1} / (width[d] * s)) * (s * sum);
-                }
             }
         }
         return sum;
@@ -165,6 +162,120 @@ cudaError_t derivative_batch(PolynomialView<T, D, O, U> view,
     return detail::launch_batch(view, coordinates, orders, output, count,
                                 stream);
 }
+
+namespace detail {
+
+// Expand the Cox-de Boor recurrence directly in t=(x-left)/(right-left).
+// Each thread owns one span. A matrix row holds the powers of one local
+// basis function. Ascending rows and descending powers permit in-place
+// raising of the degree without reading an already overwritten term.
+template <std::size_t O, typename U>
+__global__ void polynomial_basis_matrices(AxisView<U> axis,
+                                          U* matrices,
+                                          std::size_t cells) {
+    constexpr std::size_t n = O + 1;
+    const std::size_t step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+    for (std::size_t c =
+             static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         c < cells;) {
+        const auto span = c + O;
+        const auto* k = axis.knots;
+        const U left = k[span], right = k[span + 1];
+        U* matrix = matrices + c * n * n;
+        for (std::size_t i = 0; i < n * n; ++i) { matrix[i] = U{}; }
+        // No coordinate selects a zero-width interior span.
+        if (right > left) {
+            matrix[O * n] = U{1};
+            for (std::size_t degree = 1; degree <= O; ++degree) {
+                for (std::size_t j = 0; j <= degree; ++j) {
+                    const auto lo = span - (degree - j), hi = span + j + 1;
+                    U a{}, b{}, e{}, f{};
+                    if (j) {
+                        a = interval_ratio(left, k[lo], k[hi - 1], k[lo]);
+                        b = interval_ratio(right, left, k[hi - 1], k[lo]);
+                    }
+                    if (j < degree) {
+                        e = interval_ratio(k[hi], left, k[hi], k[lo + 1]);
+                        f = interval_ratio(right, left, k[hi], k[lo + 1]);
+                    }
+                    U* row = matrix + (O - degree + j) * n;
+                    for (std::size_t p = degree + 1; p-- > 0;) {
+                        U value{};
+                        if (j) {
+                            value = a * row[p];
+                            if (p) { value += b * row[p - 1]; }
+                        }
+                        if (j < degree) {
+                            value += e * row[n + p];
+                            if (p) { value -= f * row[n + p - 1]; }
+                        }
+                        row[p] = value;
+                    }
+                }
+            }
+        }
+        if (cells - c <= step) { break; }
+        c += step;
+    }
+}
+
+// Transform one tensor axis at a time. On the first pass gather compact,
+// possibly wrapped, controls directly. Subsequent passes read the preceding
+// transform at the same cell and use axis 0 as the fastest monomial index.
+template <typename T, std::size_t D, std::size_t O, typename U>
+__global__ void polynomial_contract(SplineView<T, D, O, U> source,
+                                    PolynomialView<T, D, O, U> target,
+                                    std::size_t axis,
+                                    std::size_t power_stride,
+                                    const U* matrices,
+                                    const T* before,
+                                    T* after,
+                                    std::size_t count) {
+    constexpr std::size_t n = O + 1;
+    const std::size_t step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+    for (std::size_t i =
+             static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         i < count;) {
+        const auto& a = source.axes[axis];
+        const auto cells = a.control_count - (a.periodic ? 0 : O);
+        const auto cell = (i / target.axes[axis].stride) % cells;
+        const auto p = (i / power_stride) % n;
+        const U* matrix = matrices + cell * n * n + p;
+        T sum{};
+        if (axis == 0) {
+            std::size_t base = 0, digits = i / n;
+            for (std::size_t d = 1; d < D; ++d) {
+                const auto& other = source.axes[d];
+                const auto other_cells =
+                    other.control_count - (other.periodic ? 0 : O);
+                auto c = (i / target.axes[d].stride) % other_cells + digits % n;
+                if (other.periodic) { c %= other.control_count; }
+                base += c * other.stride;
+                digits /= n;
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                auto c = cell + j;
+                if (a.periodic) { c %= a.control_count; }
+                sum += matrix[j * n] * source.controls[base + c * a.stride];
+            }
+        } else {
+            const auto base = i - p * power_stride;
+            for (std::size_t j = 0; j < n; ++j) {
+                sum += matrix[j * n] * before[base + j * power_stride];
+            }
+        }
+        after[i] = sum;
+        if (count - i <= step) { break; }
+        i += step;
+    }
+}
+
+inline unsigned polynomial_blocks(std::size_t count) {
+    return static_cast<unsigned>(
+        std::min<std::size_t>(65535, 1 + (count - 1) / 128));
+}
+
+}  // namespace detail
 
 // Owns all coefficients and knots. Finish outstanding consumers before
 // replacement or destruction, or enqueue them in generation stream order.
@@ -200,6 +311,61 @@ class DevicePolynomial {
         upload_impl(spline, stream, false);
     }
 
+    // Enqueue conversion of compact controls and copy all knots into this
+    // snapshot. Keep the input alive until the stream finishes. Repeated
+    // calls reuse capacity and may be interleaved with consumers on this
+    // stream. Use events to order prior consumers on other streams. Source
+    // controls and knots must occupy storage distinct from this owner.
+    void generate(SplineView<T, D, O, U> source,
+                  cudaStream_t stream = nullptr) {
+        if (!source.controls) {
+            throw std::invalid_argument(
+                "CUDA polynomial generation requires controls");
+        }
+        std::size_t last = 0;
+        auto layout = layout_for([&](std::size_t d, std::size_t stride) {
+            auto axis = source.axes[d];
+            const auto extent = axis.control_count;
+            const auto pad = axis.periodic ? 2 * O + 1 : O + 1;
+            if (!axis.knots || !axis.stride || !extent ||
+                (!axis.periodic && extent <= O) || axis.knot_count < extent ||
+                (axis.knot_count - extent != pad &&
+                 !(axis.periodic && O % 2 == 0 &&
+                   axis.knot_count - extent == pad + 1)) ||
+                !std::isfinite(axis.lower) || !std::isfinite(axis.upper) ||
+                !(axis.upper > axis.lower) ||
+                (axis.periodic && !std::isfinite(axis.upper - axis.lower))) {
+                throw std::invalid_argument(
+                    "Invalid CUDA polynomial source axis");
+            }
+            last = detail::polynomial_checked_sum(
+                last, detail::checked_product(extent - 1, axis.stride));
+            axis.stride = stride;
+            return axis;
+        });
+        detail::checked_product(detail::polynomial_checked_sum(last, 1),
+                                sizeof(T));
+        const auto matrices = detail::checked_product(
+            layout.max_cells, detail::checked_product(O + 1, O + 1));
+        const auto matrix_bytes = detail::checked_product(matrices, sizeof(U));
+        if (coefficients_ && layout.coefficients <= coefficient_capacity_ &&
+            layout.knots <= knot_capacity_ && matrices <= matrix_capacity_ &&
+            (D == 1 || intermediate_)) {
+            generate_into(layout, source, stream);
+            return;
+        }
+        DevicePolynomial next;
+        next.allocate(layout);
+        next.matrices_ = detail::allocate_device_buffer<U>(matrix_bytes);
+        next.matrix_capacity_ = matrices;
+        if constexpr (D > 1) {
+            next.intermediate_ = detail::allocate_device_buffer<T>(
+                layout.coefficients * sizeof(T));
+        }
+        next.generate_into(layout, source, stream);
+        *this = std::move(next);
+    }
+
    private:
     struct Layout {
         view_type view{};
@@ -232,6 +398,8 @@ class DevicePolynomial {
         coefficients_ =
             detail::allocate_device_buffer<T>(layout.coefficients * sizeof(T));
         knots_ = detail::allocate_device_buffer<U>(layout.knots * sizeof(U));
+        coefficient_capacity_ = layout.coefficients;
+        knot_capacity_ = layout.knots;
     }
 
     template <typename Source>
@@ -250,6 +418,44 @@ class DevicePolynomial {
             dest += axis.knot_count;
         }
         layout.view.coefficients = coefficients_.get();
+    }
+
+    void generate_into(Layout& layout,
+                       SplineView<T, D, O, U> source,
+                       cudaStream_t stream) {
+        view_ = {};
+        try {
+            copy_knots(
+                layout, [&](std::size_t d) { return source.axes[d].knots; },
+                cudaMemcpyDeviceToDevice, stream);
+            const T* before = nullptr;
+            std::size_t power_stride = 1;
+            for (std::size_t d = 0; d < D; ++d) {
+                const auto& axis = layout.view.axes[d];
+                const auto cells = axis.control_count - (axis.periodic ? 0 : O);
+                detail::polynomial_basis_matrices<O>
+                    <<<detail::polynomial_blocks(cells), 128, 0, stream>>>(
+                        axis, matrices_.get(), cells);
+                detail::check_cuda(cudaGetLastError(),
+                                   "Launching polynomial basis conversion");
+                T* after =
+                    (D - d) % 2 ? coefficients_.get() : intermediate_.get();
+                detail::polynomial_contract<<<detail::polynomial_blocks(
+                                                  layout.coefficients),
+                                              128, 0, stream>>>(
+                    source, layout.view, d, power_stride, matrices_.get(),
+                    before, after, layout.coefficients);
+                detail::check_cuda(cudaGetLastError(),
+                                   "Launching polynomial tensor contraction");
+                before = after;
+                power_stride *= O + 1;
+            }
+        } catch (...) {
+            // Queued writes can have partially replaced a reused snapshot.
+            cudaStreamSynchronize(stream);
+            throw;
+        }
+        view_ = layout.view;
     }
 
     void upload_impl(const spline_type& spline,
@@ -293,7 +499,10 @@ class DevicePolynomial {
     }
 
     detail::DeviceBuffer<T> coefficients_;
-    detail::DeviceBuffer<U> knots_;
+    detail::DeviceBuffer<U> knots_, matrices_;
+    detail::DeviceBuffer<T> intermediate_;
+    std::size_t coefficient_capacity_ = 0, knot_capacity_ = 0,
+                matrix_capacity_ = 0;
     view_type view_{};
 };
 
