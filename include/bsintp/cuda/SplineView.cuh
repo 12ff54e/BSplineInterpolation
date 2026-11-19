@@ -48,8 +48,10 @@ struct SplineView {
         std::size_t offsets[D][O + 1];
         for (std::size_t d = 0; d < D; ++d) {
             const auto& axis = axes[d];
-            const U x =
-                axis.periodic ? wrap(axis, coordinates[d]) : coordinates[d];
+            const U x = axis.periodic
+                            ? intp::detail::wrap_periodic(
+                                  coordinates[d], axis.lower, axis.upper)
+                            : coordinates[d];
             const auto span = find_span(axis, x);
             intp::detail::basis_weights<O>(
                 axis.knots + span, x, O - (orders ? orders[d] : 0), weights[d]);
@@ -88,29 +90,6 @@ struct SplineView {
     }
 
    private:
-    INTP_DETAIL_HOST_DEVICE static U wrap(const AxisView<U>& axis, U x) {
-        const U period = axis.upper - axis.lower;
-        U delta = x - axis.lower;
-        if (!std::isfinite(delta)) {
-            // A finite query can be more than the largest finite U from the
-            // lower bound. Reduce both operands before subtracting them.
-            U left = std::fmod(axis.lower, period);
-            U query = std::fmod(x, period);
-            if (left < U{}) { left += period; }
-            if (query < U{}) { query += period; }
-            delta = query - left;
-        }
-        const U remainder =
-            delta >= U{} && delta < period ? delta : std::fmod(delta, period);
-        U wrapped = axis.lower + remainder;
-        if (remainder < U{}) {
-            wrapped = std::isfinite(wrapped)
-                          ? wrapped + period
-                          : axis.lower + (remainder + period);
-        }
-        return wrapped < axis.upper ? wrapped : axis.lower;
-    }
-
     INTP_DETAIL_HOST_DEVICE static std::size_t find_span(
         const AxisView<U>& axis,
         U x) {

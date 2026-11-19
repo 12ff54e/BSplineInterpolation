@@ -225,19 +225,16 @@ class BSpline {
         if (periodicity_[dim_ind]) {
             const auto left = range(dim_ind).first;
             const auto right = range(dim_ind).second;
-            const auto period = right - left;
-            const auto delta = x - left;
-            const auto remainder = delta >= knot_type{} && delta < period
-                                       ? delta
-                                       : std::fmod(delta, period);
-            x = left + remainder + (x < left ? period : knot_type{});
-            if (x >= right) { x = left; }  // prevent rounding error
+            x = detail::wrap_periodic(x, left, right);
             if (uniform_[dim_ind]) {
-                hint =
-                    std::min(knots_num(dim_ind) - order - 2,
-                             std::max(order, static_cast<size_type>(
-                                                 (x - knots_[dim_ind].front()) *
-                                                 knot_spacing_inv_[dim_ind])));
+                const auto estimate =
+                    (x - knots_[dim_ind].front()) * knot_spacing_inv_[dim_ind];
+                // Clamp in coordinate precision before conversion. Even a
+                // finite wrapped x can overflow the offset from a padded knot.
+                hint = estimate >= static_cast<knot_type>(last) ? last
+                       : estimate > static_cast<knot_type>(order)
+                           ? static_cast<size_type>(estimate)
+                           : order;
             }
         }
         const auto iter = knots_begin(dim_ind) + static_cast<diff_type>(hint);
@@ -447,8 +444,11 @@ class BSpline {
             throw std::invalid_argument(
                 "Uniform B-spline spacing must be positive");
         }
-        knot_spacing_inv_[d] = knot_type{1} / spacing;
-        uniform_[d] = true;
+        // Subnormal spacing may have no representable reciprocal. The basis
+        // recurrence and binary search still work directly on those knots.
+        const auto inverse = knot_type{1} / spacing;
+        uniform_[d] = std::isfinite(inverse) && inverse > knot_type{};
+        knot_spacing_inv_[d] = uniform_[d] ? inverse : knot_type{};
     }
 
 #ifdef INTP_CELL_LAYOUT
