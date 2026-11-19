@@ -14,13 +14,12 @@ namespace detail {
 
 // The active knot span starts at seg_idx_iter. Build the order+1 basis
 // weights, differentiating order-spline_order times. Call with zeroed storage.
-// Iter may be a host random-access iterator or a pointer into device memory.
-template <std::size_t order, typename Iter, typename U>
+template <std::size_t order, typename Knot, typename U>
 INTP_DETAIL_HOST_DEVICE
 #if __cplusplus >= 201402L
     constexpr
 #endif
-    void basis_weights(Iter seg_idx_iter,
+    void basis_weights(const Knot* seg_idx_iter,
                        U x,
                        std::size_t spline_order,
                        U* weights) {
