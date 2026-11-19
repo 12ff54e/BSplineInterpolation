@@ -16,6 +16,37 @@ using AlignedMesh = typename intp::BSpline<double, D, 3>::ControlPointContainer;
 
 namespace {
 
+void check_extreme_periodic_coordinates(Assertion& assertion) {
+    using Spline = intp::BSpline<double, 1, 0>;
+    Spline::ControlPointContainer controls(2);
+    controls(0) = 3.;
+    controls(1) = 7.;
+    // Use exact powers of two so the expected cell does not depend on the
+    // platform having a wider floating-point type than double.
+    const double unit =
+        std::ldexp(1., std::numeric_limits<double>::max_exponent - 4);
+    std::vector<double> knots{-12 * unit, -10 * unit, -8 * unit};
+    Spline spline({{true}}, controls, intp::util::get_range(knots));
+    const std::array<std::pair<int, double>, 6> queries{
+        {{-12, 3.}, {-8, 3.}, {9, 3.}, {11, 7.}, {-14, 7.}, {-11, 3.}}};
+    for (bool uniform : {false, true}) {
+        if (uniform) { spline.set_uniform(0); }
+        for (const auto& q : queries) {
+            assertion(
+                spline(Spline::DimArray<double>{{q.first * unit}}) == q.second,
+                "Finite periodic shifts must select the expected control");
+        }
+    }
+
+    const auto dx = std::numeric_limits<double>::denorm_min() * 2;
+    if (dx != 0. && !std::isfinite(1. / dx)) {
+        spline.load_knots(0, std::vector<double>{0., dx, 2 * dx});
+        spline.set_uniform(0);
+        assertion(spline(Spline::DimArray<double>{{dx}}) == 7.,
+                  "Uniform lookup must handle an unrepresentable reciprocal");
+    }
+}
+
 template <typename T, std::size_t degree, typename ControlPoint>
 void check_spline_edges(const intp::BSpline<T, 1, degree, T>& spline,
                         const std::vector<T>& points,
@@ -222,6 +253,7 @@ int main() {
     Assertion assertion;
     constexpr double tol = 1e-14;
 
+    check_extreme_periodic_coordinates(assertion);
     check_bspline_orders<float>(assertion, std::make_index_sequence<6>{});
     check_bspline_orders<double>(assertion, std::make_index_sequence<6>{});
 

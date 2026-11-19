@@ -1,6 +1,7 @@
 #ifndef INTP_DETAIL_BASIS_HPP
 #define INTP_DETAIL_BASIS_HPP
 
+#include <cmath>
 #include <cstddef>
 
 #if defined(__CUDACC__) || defined(__CUDA__)
@@ -11,6 +12,30 @@
 
 namespace intp {
 namespace detail {
+
+// Wrap a finite coordinate into a periodic axis with finite positive width.
+template <typename U>
+INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
+    const U period = upper - lower;
+    U delta = x - lower;
+    if (!std::isfinite(delta)) {
+        // A finite query can be more than the largest finite U from the
+        // lower bound. Reduce both operands before subtracting them.
+        U left = std::fmod(lower, period);
+        U query = std::fmod(x, period);
+        if (left < U{}) { left += period; }
+        if (query < U{}) { query += period; }
+        delta = query - left;
+    }
+    const U remainder =
+        delta >= U{} && delta < period ? delta : std::fmod(delta, period);
+    U wrapped = lower + remainder;
+    if (remainder < U{}) {
+        wrapped = std::isfinite(wrapped) ? wrapped + period
+                                         : lower + (remainder + period);
+    }
+    return wrapped >= upper ? lower : wrapped;
+}
 
 // The active knot span starts at seg_idx_iter. Build the order+1 basis
 // weights, differentiating order-spline_order times. Call with zeroed storage.
