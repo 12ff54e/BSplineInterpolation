@@ -68,6 +68,11 @@ void parallel_for(std::size_t count, std::size_t grain, const Func& function) {
         throw std::invalid_argument("parallel_for grain must be positive");
     }
     if (count == 0) { return; }
+    // A worker cannot wait for a child on the same saturated pool.
+    if (DedicatedThreadPool<void>::is_worker_thread()) {
+        function(0, count);
+        return;
+    }
     const auto task_num = 1 + (count - 1) / grain;
     detail::ParallelTasks tasks(task_num - 1);
     for (std::size_t i = 1; i < task_num; ++i) {

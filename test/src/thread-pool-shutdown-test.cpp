@@ -1,5 +1,6 @@
 #include "bsintp/DedicatedThreadPool.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <future>
@@ -11,12 +12,14 @@ namespace {
 struct ShutdownCheck {
     std::atomic<bool> exiting{false};
     std::atomic<bool> completed{false};
+    std::atomic<int> queued_completed{0};
     bool saw_statistics = false;
     bool joined_before_statistics = true;
 
     ~ShutdownCheck() {
         intp::logger().set_sink(nullptr);
-        if (!completed || !saw_statistics || !joined_before_statistics) {
+        if (!completed || queued_completed != 32 || !saw_statistics ||
+            !joined_before_statistics) {
             std::abort();
         }
     }
@@ -39,7 +42,7 @@ bool capture(const qzlog::Record& record, void*) {
 
 int main() {
     intp::logger().set_sink(capture);
-    auto& pool = intp::DedicatedThreadPool<void>::get_instance(2);
+    auto& pool = intp::DedicatedThreadPool<void>::get_instance(1);
     std::promise<void> started;
     auto ready = started.get_future();
     pool.queue_task([&] {
@@ -50,6 +53,9 @@ int main() {
         check.completed = true;
     });
     ready.get();
+    for (int i = 0; i < 32; ++i) {
+        pool.queue_task([] { ++check.queued_completed; });
+    }
     // Registered after the pool, so the task can finish during shutdown.
     if (std::atexit(begin_exit) != 0) { std::abort(); }
 }
