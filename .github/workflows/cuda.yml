@@ -1,0 +1,20 @@
+name: CUDA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, cuda-port]
+
+jobs:
+  gpu:
+    if: github.event_name == 'workflow_dispatch' || vars.BSPLINE_GPU_CI == 'true'
+    runs-on: [self-hosted, linux, gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure for the runner GPU
+        run: |
+          arch=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d '. ')
+          cmake -S . -B build/cuda -DBSPLINE_ENABLE_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="$arch"
+      - name: Build and run GPU tests
+        run: |
+          cmake --build build/cuda --target bspline-cuda-tests --parallel 4
+          ctest --test-dir build/cuda -L intp-cuda --no-tests=error --output-on-failure
