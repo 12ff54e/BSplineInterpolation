@@ -76,10 +76,23 @@ class BandLUBase : public util::CRTP<Solver<Matrix>> {
         if (!is_computed_) {
             throw std::logic_error("BandLU requires a computed factorization");
         }
+        check_rhs(iter, lu_store_.dim(), 0);
         this->cast().solve_in_place_impl(iter);
     }
 
    private:
+    template <typename Vec>
+    static auto check_rhs(const Vec& rhs, std::size_t count, int)
+        -> decltype(rhs.size(), void()) {
+        if (rhs.size() < count) {
+            throw std::invalid_argument("BandLU right-hand side is too short");
+        }
+    }
+
+    // Raw pointers and iterators must cover the matrix dimension.
+    template <typename Iter>
+    static void check_rhs(const Iter&, std::size_t, long) {}
+
     bool take_readiness() noexcept {
         const bool ready = is_computed_;
         is_computed_ = false;
