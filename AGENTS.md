@@ -8,11 +8,11 @@ the main include is `<bsintp/Interpolation.hpp>`. Library types and functions
 live in namespace `intp`. The standalone C++11 logger is `include/qzlog.hpp`,
 in namespace `qzlog`; its usage and contracts are in `docs/qzlog.md`.
 
-The implementation currently runs on the CPU. CUDA support is planned; there
-are no CUDA kernels, device owners or views, or CUDA CMake targets yet. Keep
-the CPU C++11 interface and generic value, coordinate, dimension, and order
-parameters intact when preparing the port. Assess evaluation and coefficient
-construction equally; no fixed workload defines the library's scope.
+Construction runs on the CPU. The optional CUDA C++17 backend uploads compact
+controls and knots and evaluates values and mixed derivatives in caller
+kernels. The CUDA target is enabled with `BSPLINE_ENABLE_CUDA`. Keep the CPU
+C++11 interface and generic value, coordinate, dimension, and order parameters
+intact. GPU construction and polynomial evaluation are later porting work.
 
 ## Build and test
 
@@ -83,6 +83,9 @@ the current test-directory condition does not check `BUILD_TESTING`.
 | `DedicatedThreadPool.hpp` | Host worker pool with local queues, a shared queue, and work stealing. |
 | `Parallel.hpp` | Synchronous `parallel_for` wrapper or consumer-supplied hook. |
 | `BSpline.hpp` | Control-point storage, knot lookup, basis evaluation, derivatives, optional cell layout, and polynomial coefficients. |
+| `detail/Basis.hpp` | Shared CPU and CUDA basis and derivative recurrence. |
+| `cuda/SplineView.cuh` and `cuda/Batch.cuh` | Borrowed compact-control view for caller kernels and stream-based launch helpers for batches. |
+| `cuda/DeviceSpline.cuh` | Move-only owner for synchronous upload and replacement of device snapshots. |
 | `InterpolationTemplate.hpp` | Reusable geometry and factored systems; solves new value meshes for control points. |
 | `Interpolation.hpp` | User-facing interpolation functions and 1D convenience wrappers. |
 

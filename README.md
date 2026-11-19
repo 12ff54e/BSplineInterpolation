@@ -4,13 +4,16 @@
 
 This library use B-spline to interpolate given data of any dimension on a Cartesian mesh grid.
 
-## Perquisite
+## Prerequisites
 
-This library requires C++11. CMake is required only for build and run tests.
+The CPU library requires C++11. The optional CUDA evaluation backend requires
+a CUDA C++17 compiler. CMake is used for packaging and running tests.
 
 ## How to use
 
-Since the library is header only, include the file include/Interpolation.hpp and one can use all its functionality under the namespace intp. Check test/interpolation-test.cpp and test/interpolation-template-test.cpp for more info.
+Include `<bsintp/Interpolation.hpp>` to use the header-only CPU library in
+namespace `intp`. Examples are in `test/src/interpolation-test.cpp` and
+`test/src/interpolation-template-test.cpp`.
 
 ### Packaging using CMake
 
@@ -31,7 +34,7 @@ target_link_libraries(main BSplineInterpolation)
 ```
 and in the source file:
 ```cpp
-#include <BSplineInterpolation/Interpolation.hpp>
+#include <bsintp/Interpolation.hpp>
 
 using namespace intp;
 
@@ -46,6 +49,76 @@ InterpolationFunction<double, 2, 3, double> func(
     std::make_pair(y_min, y_max));
 ```
 Note: this project follows [Semantic Version 2.0.0](https://semver.org/) so the interface will be compatible within one major version.
+
+### Evaluate a CPU-built spline on CUDA
+
+Upload a row-layout spline once and pass its view by value to kernels. Each
+thread can evaluate values or mixed derivatives at its own coordinates.
+This example uses a two-dimensional cubic spline and interleaved `(x, y)`
+coordinates in device memory.
+
+```cuda
+#include <bsintp/Interpolation.hpp>
+#include <bsintp/cuda/DeviceSpline.cuh>
+
+using DeviceField = intp::cuda::DeviceSpline<double, 2, 3>;
+
+__global__ void sample(DeviceField::view_type field, const double* xy,
+                       double* result, std::size_t count) {
+    const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x
+                   + threadIdx.x;
+    if (i < count) result[i] = field.value(xy + 2 * i);
+}
+
+// In host code, f is an existing InterpolationFunction<double, 2, 3>.
+// DeviceField gpu(f.spline());
+// For a nonempty batch that fits one grid:
+// sample<<<1 + (count - 1) / 128, 128>>>(gpu.view(), xy, result, count);
+```
+
+`DeviceSpline` owns a synchronous snapshot. CPU changes become visible after
+an explicit `upload(f.spline())`. Finish work using a borrowed view before
+replacing or destroying its storage. Compact controls must still be present
+at upload time. Polynomial-only and cell-layout uploads are unsupported in
+this backend. Interpolation, band solves, and polynomial generation run on the
+CPU.
+
+For caller-owned buffers, construct a `SplineView<T, D, O, U>` directly.
+Supply a device pointer to the controls and one `AxisView<U>` per axis, with
+the full knot vector, knot count, compact control count, stride in elements,
+actual lower and upper bounds, and periodicity. These pointers must remain
+valid through kernel completion.
+
+For a batch of finite query points, include `<bsintp/cuda/Batch.cuh>` and call
+`intp::cuda::evaluate_batch(gpu.view(), xy, result, count, stream)` from
+host code. For mixed derivatives, use
+`intp::cuda::derivative_batch(gpu.view(), xy, orders, result, count, stream)`.
+Coordinates and derivative orders have one contiguous group of `D` entries
+per query. Both helpers enqueue work on the supplied stream and return a
+CUDA launch status. Check for asynchronous errors when waiting for the
+stream, and keep the buffers and snapshot alive until then.
+
+`view.derivative(coords, orders)` accepts one derivative order per axis.
+For finite coordinates the unchecked methods wrap periodic axes and
+extrapolate on nonperiodic axes. Use `value_at(coords, output)` or
+`derivative_at(coords, orders, output)` to check finiteness and nonperiodic
+bounds. Both return `intp::cuda::EvaluationStatus` and preserve the output on
+failure. Value types used for upload must be trivially copyable and support
+the required arithmetic in device code.
+
+Configure with CMake 3.18 or newer and select the architecture of your GPU.
+The following commands use compute capability 6.1.
+
+```sh
+cmake -S . -B build/cuda -DBSPLINE_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=61
+cmake --build build/cuda
+ctest --test-dir build/cuda -L intp-cuda --output-on-failure
+```
+
+An installed-package consumer can enable the CUDA language, request
+`find_package(BSplineInterpolation REQUIRED COMPONENTS CUDA)`, and link its
+`.cu` target to `BSplineInterpolationCUDA`. The full on-device tests are in
+`test/src/cuda-evaluation-test.cu`.
 
 ### Reusable evaluation proxies
 
