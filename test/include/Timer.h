@@ -27,14 +27,16 @@ class Timer {
     Timer& operator=(const Timer&) = delete;
     Timer& operator=(Timer&&) = delete;
 
-    std::vector<std::string> entries;
-    std::unordered_map<
-        std::string,
-        std::pair<std::chrono::high_resolution_clock::duration,
-                  std::chrono::high_resolution_clock::time_point>>
-        time_consuming;
+    struct Interval {
+        std::chrono::steady_clock::duration elapsed{};
+        std::chrono::steady_clock::time_point started{};
+        bool running = false;
+    };
+    void pause(Interval& interval);
 
-    std::string current_func_name;
+    std::vector<std::string> entries;
+    std::unordered_map<std::string, Interval> time_consuming;
+    Interval* current = nullptr;  // Map element addresses survive rehashing.
 };
 
 #endif  // INTP_TEST_TIMER
