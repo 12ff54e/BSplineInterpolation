@@ -44,7 +44,7 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The current suite has 48 regular tests and four speed tests. Focused labels
+The CPU suite has 49 regular tests and four speed tests. Focused labels
 include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`,
 `intp-logger`, and `intp-proxy`. Proxy checks cover both layouts and periodic
 endpoint conventions, strict C++11, template-created proxies, mixed derivatives,
@@ -58,9 +58,10 @@ allocator propagation policies. Check `test/CMakeLists.txt` when adding or
 changing coverage. Allow several minutes for the row polynomial/proxy test
 in Debug with sanitizers.
 
-The interpolation edge tests still skip nonperiodic, nonuniform degree-zero
-construction, with a comment that the constructor needs a fix. Passing the
-suite does not establish support for that case.
+The interpolation edge tests cover nonperiodic, nonuniform degree-zero
+construction. Interior boundaries lie halfway between consecutive samples.
+See [the state-transition inventory](docs/state-transitions.md) for the
+contracts exercised by the lifecycle regressions.
 
 Top-level CMake exposes the `BSplineInterpolation` INTERFACE target and installs
 headers under `include/bsintp/` plus a CMake package. Adding this repository
@@ -161,8 +162,9 @@ Define it before including spline headers. It calls `body(begin, end)` on
 disjoint, nonempty ranges covering `[0, count)` exactly once on success, and
 finishes all accepted work before returning or throwing. `grain` must be
 positive. The default wrapper uses `DedicatedThreadPool<void>::get_instance(8)`
-and runs the first chunk on the caller; nested waits on its workers can
-deadlock. A custom backend must handle nested work without blocking progress.
+and runs the first chunk on the caller. A nested `parallel_for` on a worker
+of that pool runs inline. A custom backend must handle nested work without
+blocking progress.
 
 Define the custom allocator alias before including spline headers. It supplies
 both solve buffers, cell controls, and polynomial coefficients, but not input
