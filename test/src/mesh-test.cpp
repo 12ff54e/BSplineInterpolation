@@ -94,6 +94,23 @@ int main() {
     assertion(iter2[2] == 7, "Dimension-wise iterator operator[]");
     assertion(iter2[-3] == 2, "Dimension-wise iterator operator[]");
 
+    // The last column of a non-contiguous line has a logical end beyond the
+    // last physical element. Random access must still work in both directions.
+    auto last_column = mesh.begin(0, {0, 19, 4});
+    const auto last_end = mesh_const_ref.end(0, {0, 19, 4});
+    assertion(last_column < last_end && last_end - last_column == 30 &&
+              last_column - last_end == -30);
+    auto last = last_end - 1;
+    assertion(last.operator->() == &mesh(29, 19, 4) &&
+              mesh.iter_indices(last)[0] == 29);
+    last_column += 30;
+    assertion(last_column == last_end &&
+              (--last_column).operator->() == &mesh(29, 19, 4));
+
+    Mesh<int, 2> empty_line(0, 3);
+    assertion(std::distance(empty_line.begin(0, {0, 2}),
+                            empty_line.end(0, {0, 2})) == 0);
+
     // test special constructor for 1D case
 
     std::vector<int> vec{1, 1, 2, 3, 5, 8, 13, 21};
