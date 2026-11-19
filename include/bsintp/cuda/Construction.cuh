@@ -132,6 +132,18 @@ __global__ void solve_lines_kernel(FactorView<U> factor,
     }
 }
 
+template <typename T, std::size_t D>
+bool overlapping_samples(const T* samples,
+                         const T* controls,
+                         const SampleLayout<D>& layout,
+                         std::size_t fields) {
+    const auto input = reinterpret_cast<std::uintptr_t>(samples);
+    const auto output = reinterpret_cast<std::uintptr_t>(controls);
+    return input <= output
+               ? output - input < fields * layout.input_count * sizeof(T)
+               : input - output < fields * layout.control_count * sizeof(T);
+}
+
 template <std::size_t O, typename U, std::size_t D, typename T>
 cudaError_t normalize_samples(GeometryView<U, D> geometry,
                               const T* samples,
@@ -145,11 +157,7 @@ cudaError_t normalize_samples(GeometryView<U, D> geometry,
         return cudaErrorInvalidValue;
     }
     const auto total = fields * layout.control_count;
-    const auto input = reinterpret_cast<std::uintptr_t>(samples);
-    const auto output = reinterpret_cast<std::uintptr_t>(controls);
-    if (input <= output
-            ? output - input < fields * layout.input_count * sizeof(T)
-            : input - output < total * sizeof(T)) {
+    if (overlapping_samples(samples, controls, layout, fields)) {
         return cudaErrorInvalidValue;
     }
     if (!layout.reorder) {
@@ -184,6 +192,7 @@ cudaError_t solve_axes(GeometryView<U, D> geometry,
 
 struct ConstructionEventFree {
     void operator()(cudaEvent_t event) const noexcept {
+        cudaEventSynchronize(event);
         cudaEventDestroy(event);
     }
 };
@@ -227,6 +236,21 @@ class ConstructionWorkspace {
     using view_type = SplineView<T, D, O, U>;
     using geometry_type = GeometryView<U, D>;
 
+    ConstructionWorkspace() = default;
+    ConstructionWorkspace(const ConstructionWorkspace&) = delete;
+    ConstructionWorkspace& operator=(const ConstructionWorkspace&) = delete;
+    ConstructionWorkspace(ConstructionWorkspace&&) noexcept = default;
+    ConstructionWorkspace& operator=(ConstructionWorkspace&& source) noexcept {
+        ConstructionWorkspace old(std::move(source));
+        std::swap(geometry_, old.geometry_);
+        controls_.swap(old.controls_);
+        ready_.swap(old.ready_);
+        std::swap(fields_, old.fields_);
+        std::swap(field_size_, old.field_size_);
+        std::swap(capacity_, old.capacity_);
+        return *this;
+    }
+
     void solve(geometry_type geometry,
                const T* samples,
                std::size_t fields = 1,
@@ -244,6 +268,10 @@ class ConstructionWorkspace {
         detail::DeviceBuffer<T> next;
         if (!controls_ || count > capacity_) {
             next = detail::allocate_device_buffer<T>(count * sizeof(T));
+        } else if (detail::overlapping_samples(samples, controls_.get(), layout,
+                                               fields)) {
+            throw std::invalid_argument(
+                "CUDA construction samples overlap output");
         }
         if (!ready_) {
             cudaEvent_t event;
@@ -251,6 +279,10 @@ class ConstructionWorkspace {
                 cudaEventCreateWithFlags(&event, cudaEventDisableTiming),
                 "Creating CUDA construction event");
             ready_.reset(event);
+        } else if (next) {
+            // Replacing the old allocation must finish its previous writer.
+            detail::check_cuda(cudaEventSynchronize(ready_.get()),
+                               "Finishing CUDA construction before resizing");
         } else {
             detail::check_cuda(cudaStreamWaitEvent(stream, ready_.get(), 0),
                                "Ordering CUDA construction");
