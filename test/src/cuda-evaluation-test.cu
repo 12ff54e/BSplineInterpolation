@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 #include <bsintp/Interpolation.hpp>
+#include <bsintp/cuda/Batch.cuh>
 #include <bsintp/cuda/DeviceSpline.cuh>
 
 #include <array>
@@ -27,6 +28,7 @@ void check_cuda(cudaError_t error, const char* operation) {
     }
 }
 
+#ifndef INTP_CELL_LAYOUT
 void near(double actual, double expected, double tolerance, const char* test) {
     if (!(std::abs(actual - expected) <=
           tolerance * (1 + std::abs(expected)))) {
@@ -142,7 +144,94 @@ void check_status(const Result<T>& result, Status expected) {
             "incorrect checked derivative status");
 }
 
-#ifndef INTP_CELL_LAYOUT
+void check_batch_launchers() {
+    using intp::cuda::derivative_batch;
+    using intp::cuda::evaluate_batch;
+    const auto bilinear = [](double x, double y) {
+        return 1. + 2. * x + 3. * y + 4. * x * y;
+    };
+    using Spline = intp::BSpline<double, 2, 1, float>;
+    const std::array<float, 4> knots{{0.f, 0.f, 1.f, 1.f}};
+    Spline::ControlPointContainer controls(2, 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        for (std::size_t j = 0; j < 2; ++j) { controls(i, j) = bilinear(i, j); }
+    }
+    const auto range = intp::util::get_range(knots);
+    const Spline source(std::move(controls), range, range);
+    const DeviceSpline<double, 2, 1, float> owner(source);
+    const auto view = owner.view();
+    constexpr std::size_t n = 1031;
+    Stream stream;
+    DeviceBuffer<float> coordinates(2 * n);
+    DeviceBuffer<std::size_t> orders(2 * n);
+    DeviceBuffer<double> values(n), derivatives(n);
+    std::vector<float> x(2 * n);
+    std::vector<std::size_t> d(2 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        x[2 * i] = static_cast<float>(i % 31) / 32.f;
+        x[2 * i + 1] = static_cast<float>(i % 61) / 64.f;
+        d[2 * i] = i % 3;
+        d[2 * i + 1] = (i / 3) % 2;
+    }
+
+    check_cuda(evaluate_batch(view, nullptr, nullptr, 0), "empty value batch");
+    check_cuda(derivative_batch(view, nullptr, nullptr, nullptr, 0, stream),
+               "empty derivative batch");
+    require(evaluate_batch(view, nullptr, values.data, n) ==
+                    cudaErrorInvalidValue &&
+                evaluate_batch(view, coordinates.data, nullptr, n) ==
+                    cudaErrorInvalidValue &&
+                derivative_batch(view, coordinates.data, nullptr, values.data,
+                                 n) == cudaErrorInvalidValue,
+            "positive counts require input and output buffers");
+    auto incomplete = view;
+    incomplete.axes[1].knots = nullptr;
+    require(evaluate_batch(incomplete, coordinates.data, values.data, n) ==
+                cudaErrorInvalidValue,
+            "missing axis storage");
+    const auto max = std::numeric_limits<std::size_t>::max();
+    require(evaluate_batch(view, coordinates.data, values.data, max) ==
+                    cudaErrorInvalidValue &&
+                derivative_batch(view, coordinates.data, orders.data,
+                                 derivatives.data,
+                                 max / (2 * sizeof(std::size_t)) + 1) ==
+                    cudaErrorInvalidValue,
+            "batch byte counts must fit size_t");
+
+    check_cuda(
+        cudaMemcpyAsync(coordinates.data, x.data(), x.size() * sizeof(float),
+                        cudaMemcpyHostToDevice, stream),
+        "write batch coordinates");
+    check_cuda(
+        cudaMemcpyAsync(orders.data, d.data(), d.size() * sizeof(std::size_t),
+                        cudaMemcpyHostToDevice, stream),
+        "write derivative orders");
+    check_cuda(evaluate_batch(view, coordinates.data, values.data, n, stream),
+               "submit value batch");
+    check_cuda(derivative_batch(view, coordinates.data, orders.data,
+                                derivatives.data, n, stream),
+               "submit derivative batch");
+    std::vector<double> v(n), dv(n);
+    check_cuda(cudaMemcpyAsync(v.data(), values.data, n * sizeof(double),
+                               cudaMemcpyDeviceToHost, stream),
+               "read value batch");
+    check_cuda(cudaMemcpyAsync(dv.data(), derivatives.data, n * sizeof(double),
+                               cudaMemcpyDeviceToHost, stream),
+               "read derivative batch");
+    check_cuda(cudaStreamSynchronize(stream), "complete batches");
+    for (std::size_t i = 0; i < n; ++i) {
+        const double a = x[2 * i], b = x[2 * i + 1];
+        const auto da = d[2 * i], db = d[2 * i + 1];
+        const double expected = da > 1     ? 0.
+                                : da && db ? 4.
+                                : da       ? 2. + 4. * b
+                                : db       ? 3. + 4. * a
+                                           : bilinear(a, b);
+        near(v[i], bilinear(a, b), 1e-6, "batch value");
+        near(dv[i], expected, 1e-6, "batch mixed derivative");
+    }
+}
+
 void check_quadratic_and_snapshot() {
     using Function = intp::InterpolationFunction<double, 1, 2>;
     using Owner = DeviceSpline<double, 1, 2>;
@@ -363,11 +452,18 @@ void check_vector_4d() {
 }
 #else
 void check_cell_rejection() {
-    const std::vector<double> values{0., 1., 4.};
-    const intp::InterpolationFunction1D<1> field(intp::util::get_range(values));
+    using Spline = intp::BSpline<double, 2, 1>;
+    Spline::ControlPointContainer controls(2, 2);
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        controls.data()[i] = i;
+    }
+    const std::array<double, 4> knots{{0., 0., 1., 1.}};
+    const auto range = intp::util::get_range(knots);
+    const Spline spline(std::move(controls), range, range);
+    require(spline.control_points().size() > 0, "missing cell controls");
     bool rejected = false;
     try {
-        DeviceSpline<double, 1, 1> owner(field.spline());
+        DeviceSpline<double, 2, 1> owner(spline);
     } catch (const std::invalid_argument&) { rejected = true; }
     require(rejected, "compact upload accepted cell-layout controls");
 }
@@ -383,6 +479,7 @@ int main() {
 #ifdef INTP_CELL_LAYOUT
         check_cell_rejection();
 #else
+        check_batch_launchers();
         check_quadratic_and_snapshot();
         check_mixed_axes();
         check_raw_periodic<0>();
