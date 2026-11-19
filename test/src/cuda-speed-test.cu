@@ -150,8 +150,9 @@ struct Grid {
         const auto factors = nx * 5 + ny * 3 + 2 * (ny - 2);
         return (knots + factors) * sizeof(double);
     }
-    std::size_t base_bytes() const {
-        return geometry_bytes() + (samples.size() + nx * ny) * sizeof(double);
+    std::size_t base_bytes(std::size_t fields = 1) const {
+        return geometry_bytes() +
+               fields * (samples.size() + nx * ny) * sizeof(double);
     }
     std::size_t polynomial_bytes() const {
         // 16 coefficients per cell, an equally sized intermediate, copied
@@ -198,18 +199,22 @@ struct Queries {
 void cpu_queries(const Field& field,
                  const Queries& q,
                  bool mixed,
-                 std::vector<double>& output) {
-    // The library's 8 pool workers and the calling thread share 32 ranges.
-    intp::parallel_for(q.size(), (q.size() + 31) / 32,
-                       [&](std::size_t first, std::size_t end) {
-                           for (std::size_t i = first; i < end; ++i) {
-                               const auto p = q.point(i);
-                               output[i] =
-                                   mixed ? field.derivative(p, q.orders[2 * i],
-                                                            q.orders[2 * i + 1])
-                                         : field(p);
-                           }
-                       });
+                 std::vector<double>& output,
+                 bool parallel = true) {
+    const auto evaluate = [&](std::size_t first, std::size_t end) {
+        for (std::size_t i = first; i < end; ++i) {
+            const auto p = q.point(i);
+            output[i] = mixed ? field.derivative(p, q.orders[2 * i],
+                                                 q.orders[2 * i + 1])
+                              : field(p);
+        }
+    };
+    if (parallel) {
+        // The library's 8 pool workers and the calling thread share 32 ranges.
+        intp::parallel_for(q.size(), (q.size() + 31) / 32, evaluate);
+    } else {
+        evaluate(0, q.size());
+    }
 }
 
 Compact compact_view(Geometry::view_type geometry, const double* controls) {
@@ -235,15 +240,16 @@ struct Row {
     std::size_t count = 0;
     const char *order = "na", *representation = "compact",
                *operation = "construction";
+    std::size_t fields = 1;
     void print(const char* backend,
                const char* phase,
                const char* clock,
                int trials,
                double ms,
                std::size_t bytes) const {
-        rows << grid.nx << ',' << grid.ny << ",1," << count << ',' << order
-             << ',' << representation << ',' << operation << ',' << backend
-             << ',' << phase << ',' << clock << ',' << trials << ','
+        rows << grid.nx << ',' << grid.ny << ',' << fields << ',' << count
+             << ',' << order << ',' << representation << ',' << operation << ','
+             << backend << ',' << phase << ',' << clock << ',' << trials << ','
              << std::setprecision(9) << ms << ',' << bytes << '\n';
     }
 };
@@ -446,6 +452,9 @@ void query_case(const Pipeline& path,
                                         count, path.stream));
     };
     const auto download = [&] { values->download(output.data(), path.stream); };
+    bench.wall(row, "cpu", "query_serial", 0, noop,
+               [&] { cpu_queries(field, q, mixed, output, false); });
+    validate(grid, q, mixed, output, "CPU serial evaluation");
     bench.wall(row, "cpu", "query_parallel", 0, noop,
                [&] { cpu_queries(field, q, mixed, output); });
     validate(grid, q, mixed, output, "CPU evaluation");
@@ -493,6 +502,130 @@ void query_sweep(const Pipeline& path,
     }
 }
 
+// Two sets of different periodic data alternate between trials, so both CPU
+// and GPU replace all fields on each reuse of the same factors. Source data
+// generation and the independent CPU reference solves are outside all clocks.
+struct FieldBatch {
+    std::vector<intp::Mesh<double, 2>> meshes;
+    std::vector<double> samples, reference;
+    FieldBatch(const Grid& grid,
+               const CPU& cpu,
+               std::size_t fields,
+               std::size_t version)
+        : samples(fields * grid.samples.size()),
+          reference(fields * grid.nx * grid.ny) {
+        meshes.reserve(fields);
+        for (std::size_t f = 0; f < fields; ++f) {
+            const auto number = version * fields + f + 1;
+            meshes.emplace_back(grid.nx, grid.input_y);
+            auto& mesh = meshes.back();
+            for (std::size_t i = 0; i < grid.nx; ++i) {
+                const auto x = double(i) / (grid.nx - 1);
+                for (std::size_t j = 0; j < grid.input_y; ++j) {
+                    mesh(i, j) = (1 + .01 * number * x) *
+                                     grid.samples(i, (j + number) % grid.ny) +
+                                 .017 * number * (1 + x * x);
+                }
+            }
+            std::copy_n(mesh.data(), mesh.size(),
+                        samples.data() + f * mesh.size());
+            const auto field = cpu.interpolate(mesh);
+            const auto& controls = field.spline().control_points();
+            std::copy_n(controls.data(), controls.size(),
+                        reference.data() + f * controls.size());
+        }
+    }
+    void check_controls(const std::vector<double>& actual) const {
+        for (std::size_t k = 0; k < actual.size(); ++k) {
+            near(actual[k], reference[k], "CUDA batched construction control");
+        }
+    }
+};
+
+void multi_field_construction(const Grid& grid,
+                              const CPU& cpu,
+                              Geometry::view_type geometry,
+                              const Stream& stream,
+                              const Bench& bench) {
+    constexpr std::size_t fields = 16;
+    Row row{grid};
+    row.fields = fields;
+    const std::array<FieldBatch, 2> batches{
+        {FieldBatch(grid, cpu, fields, 0), FieldBatch(grid, cpu, fields, 1)}};
+    std::size_t active = 1;
+    const auto change = [&] { active = 1 - active; };
+    std::array<Field, fields> host_output;
+    bench.wall(row, "cpu", "control_construction", 0, change, [&] {
+        intp::parallel_for(fields, 1, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t f = begin; f < end; ++f) {
+                cpu.interpolate(host_output[f], batches[active].meshes[f]);
+            }
+        });
+    });
+    for (std::size_t f = 0; f < fields; ++f) {
+        const auto& controls = host_output[f].spline().control_points();
+        for (std::size_t i = 0; i < controls.size(); ++i) {
+            near(controls.data()[i],
+                 batches[active].reference[f * controls.size() + i],
+                 "CPU parallel batched control");
+        }
+    }
+    const auto bytes = grid.base_bytes(fields);
+    Buffer<double> source(fields * grid.samples.size()),
+        controls(fields * grid.nx * grid.ny);
+    std::vector<double> result(controls.count);
+    const auto upload = [&] {
+        source.upload(batches[active].samples.data(), stream);
+    };
+    const auto read = [&] {
+        controls.download(result.data(), stream);
+        stream.finish();
+    };
+    const auto normalize = [&] {
+        check(gpu::detail::normalize_samples<3>(geometry, source.data,
+                                                controls.data, fields, stream));
+    };
+    const auto solve = [&] {
+        check(gpu::detail::solve_axes<3>(geometry, controls.data, fields,
+                                         stream));
+    };
+    const auto construct = [&] {
+        check(gpu::construct_batch<3>(geometry, source.data, controls.data,
+                                      fields, stream));
+    };
+    const auto changed_input = [&] {
+        change();
+        upload();
+    };
+    bench.kernel_prepared(row, "sample_h2d", bytes, stream, change, upload);
+    bench.kernel_prepared(row, "normalize_samples", bytes, stream,
+                          changed_input, normalize);
+    bench.kernel_prepared(
+        row, "strided_axis_solves", bytes, stream,
+        [&] {
+            changed_input();
+            normalize();
+        },
+        solve);
+    read();
+    batches[active].check_controls(result);
+    bench.kernel_prepared(row, "control_construction", bytes, stream,
+                          changed_input, construct);
+    read();
+    batches[active].check_controls(result);
+    const auto roundtrip = [&] {
+        upload();
+        construct();
+        read();
+    };
+    bench.wall(row, "gpu", "control_roundtrip", bytes, change, roundtrip);
+    batches[active].check_controls(result);
+    // Verify every control on both updates even in the one-pass --check mode.
+    change();
+    roundtrip();
+    batches[active].check_controls(result);
+}
+
 void run_grid(const Grid& grid,
               const std::vector<std::size_t>& counts,
               const Bench& bench) {
@@ -525,6 +658,7 @@ void run_grid(const Grid& grid,
         grid.geometry_bytes() + sizeof(int), [&] { geometry.reset(); },
         [&] { geometry.reset(new Geometry(grid.axes(), stream)); });
     const auto gv = geometry->view();
+    multi_field_construction(grid, *cpu, gv, stream, bench);
     std::unique_ptr<Buffer<double>> source, controls;
     bench.wall(
         construction, "gpu", "allocate_field_buffers", grid.base_bytes(),
