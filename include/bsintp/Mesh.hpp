@@ -158,94 +158,103 @@ class Mesh {
         using iterator_category = std::random_access_iterator_tag;
 
        private:
-        pointer ptr_;
-        difference_type step_length_;
+        template <typename>
+        friend class skip_iterator;
+
+        pointer first_ = nullptr;
+        difference_type step_length_ = 0;
+        // A logical end can lie a full stride beyond the last element, where
+        // constructing a pointer could already exceed the owning allocation.
+        difference_type position_ = 0;
 
        public:
-        skip_iterator(value_type* ptr, difference_type step_length)
-            : ptr_(ptr), step_length_(step_length) {}
+        skip_iterator() = default;
+        skip_iterator(pointer first,
+                      difference_type step_length,
+                      difference_type position = 0)
+            : first_(first), step_length_(step_length), position_(position) {}
 
-        // allow iterator to const_iterator conversion
-        operator skip_iterator<const T>() { return {ptr_, step_length_}; }
-        // cast to (const) underlying pointer type
-        explicit operator const_pointer() const { return ptr_; }
+        template <typename V,
+                  typename = typename std::enable_if<
+                      std::is_convertible<V*, U*>::value>::type>
+        skip_iterator(const skip_iterator<V>& other)
+            : first_(other.first_),
+              step_length_(other.step_length_),
+              position_(other.position_) {}
 
-        // forward iterator requirement
+        // The raw pointer conversion requires a dereferenceable position.
+        explicit operator const_pointer() const { return operator->(); }
+        reference operator*() const { return *operator->(); }
+        pointer operator->() const { return first_ + position_ * step_length_; }
 
-        reference operator*() { return *ptr_; }
-        reference operator->() { return ptr_; }
-
-        bool operator==(const skip_iterator& other) const {
-            return this->ptr_ == other.ptr_ &&
-                   this->step_length_ == other.step_length_;
+        template <typename V>
+        bool operator==(const skip_iterator<V>& other) const {
+            return first_ == other.first_ && position_ == other.position_ &&
+                   step_length_ == other.step_length_;
         }
-        bool operator!=(const skip_iterator& other) const {
-            return !operator==(other);
+        template <typename V>
+        bool operator!=(const skip_iterator<V>& other) const {
+            return !(*this == other);
         }
 
         skip_iterator& operator++() {
-            ptr_ += step_length_;
+            ++position_;
             return *this;
         }
         skip_iterator operator++(int) {
             skip_iterator tmp(*this);
-            operator++();
+            ++*this;
             return tmp;
         }
-
-        // bidirectional iterator requirement
-
         skip_iterator& operator--() {
-            ptr_ -= step_length_;
+            --position_;
             return *this;
         }
         skip_iterator operator--(int) {
             skip_iterator tmp(*this);
-            operator--();
+            --*this;
             return tmp;
         }
 
-        // random access iterator requirement
-
         skip_iterator& operator+=(difference_type n) {
-            ptr_ += n * step_length_;
+            position_ += n;
             return *this;
         }
-        skip_iterator operator+(difference_type n) {
+        skip_iterator operator+(difference_type n) const {
             skip_iterator tmp(*this);
             return tmp += n;
         }
         friend skip_iterator operator+(difference_type n, skip_iterator it) {
             return it += n;
         }
-
         skip_iterator& operator-=(difference_type n) {
-            ptr_ -= n * step_length_;
+            position_ -= n;
             return *this;
         }
-        skip_iterator operator-(difference_type n) {
+        skip_iterator operator-(difference_type n) const {
             skip_iterator tmp(*this);
             return tmp -= n;
         }
-
-        difference_type operator-(skip_iterator other) {
-            return (ptr_ - other.ptr_) / step_length_;
+        template <typename V>
+        difference_type operator-(const skip_iterator<V>& other) const {
+            return position_ - other.position_;
         }
+        reference operator[](difference_type n) const { return *(*this + n); }
 
-        reference operator[](difference_type n) {
-            return *(ptr_ + n * step_length_);
+        template <typename V>
+        bool operator<(const skip_iterator<V>& other) const {
+            return position_ < other.position_;
         }
-
-        bool operator<(const skip_iterator& other) const {
-            return other - *this > 0;
-        }
-        bool operator>(const skip_iterator& other) const {
+        template <typename V>
+        bool operator>(const skip_iterator<V>& other) const {
             return other < *this;
         }
-        bool operator<=(const skip_iterator& other) const {
-            return !(*this > other);
+        template <typename V>
+        bool operator<=(const skip_iterator<V>& other) const {
+            return !(other < *this);
         }
-        bool operator>=(const skip_iterator& other) const {
+        template <typename V>
+        bool operator>=(const skip_iterator<V>& other) const {
             return !(*this < other);
         }
     };
@@ -256,6 +265,20 @@ class Mesh {
     container_type storage_;
 
     MeshDimension<dim> dimension_;
+
+    template <typename V>
+    skip_iterator<V> line_iterator(V* data,
+                                   size_type axis,
+                                   index_type indices,
+                                   bool at_end) const {
+        INTP_ASSERT(axis < dim, "Mesh iterator axis out of range");
+        if (storage_.empty()) { return {data, 0}; }
+        indices[axis] = 0;
+        return {data + dimension_.indexing_safe(indices),
+                static_cast<std::ptrdiff_t>(
+                    dimension_.dim_acc_size(dim - axis - 1)),
+                at_end ? static_cast<std::ptrdiff_t>(dim_size(axis)) : 0};
+    }
 
     void reset_shape_and_values() noexcept {
         storage_.clear();
@@ -406,33 +429,18 @@ class Mesh {
     const_iterator end() const { return storage_.cend(); }
 
     skip_iterator<val_type> begin(size_type dim_ind, index_type indices) {
-        indices[dim_ind] = 0;
-        return skip_iterator<val_type>(
-            storage_.data() + dimension_.indexing_safe(indices),
-            static_cast<typename skip_iterator<val_type>::difference_type>(
-                dimension_.dim_acc_size(dim - dim_ind - 1)));
+        return line_iterator(data(), dim_ind, indices, false);
     }
     skip_iterator<val_type> end(size_type dim_ind, index_type indices) {
-        indices[dim_ind] = dimension_.dim_size(dim_ind);
-        return skip_iterator<val_type>(
-            storage_.data() + dimension_.indexing(indices),
-            static_cast<typename skip_iterator<val_type>::difference_type>(
-                dimension_.dim_acc_size(dim - dim_ind - 1)));
+        return line_iterator(data(), dim_ind, indices, true);
     }
     skip_iterator<const val_type> begin(size_type dim_ind,
                                         index_type indices) const {
-        indices[dim_ind] = 0;
-        return skip_iterator<const val_type>(
-            storage_.data() + dimension_.indexing_safe(indices),
-            static_cast<typename skip_iterator<val_type>::difference_type>(
-                dimension_.dim_acc_size(dim - dim_ind - 1)));
+        return line_iterator(data(), dim_ind, indices, false);
     }
     skip_iterator<const val_type> end(size_type dim_ind,
                                       index_type indices) const {
-        indices[dim_ind] = dimension_.dim_size(dim_ind);
-        return skip_iterator<const val_type>(
-            storage_.data() + dimension_.indexing(indices),
-            dimension_.dim_acc_size(dim - dim_ind - 1));
+        return line_iterator(data(), dim_ind, indices, true);
     }
 
     index_type iter_indices(const_iterator iter) const {
@@ -441,10 +449,8 @@ class Mesh {
     }
 
     index_type iter_indices(skip_iterator<const val_type> skip_iter) const {
-        return dimension_.dimwise_indices(static_cast<size_type>(
-            static_cast<const typename skip_iterator<const val_type>::pointer>(
-                skip_iter) -
-            data()));
+        return dimension_.dimwise_indices(
+            static_cast<size_type>(skip_iter.operator->() - data()));
     }
 };
 
