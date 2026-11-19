@@ -31,10 +31,50 @@ void check_solver(Mat&& mat, const Vec& b, Assertion& assertion) {
     std::cout << "\n||b - A . x||/||b|| = " << d << '\n';
 }
 
+template <typename Matrix>
+void check_factor_lifecycle(Assertion& assertion) {
+    using Solver = intp::BandLU<Matrix>;
+    const std::vector<double> rhs{4., 8.};
+    const auto check_empty = [&](const Solver& solver) {
+        bool rejected = false;
+        auto input = rhs;
+        try {
+            solver.solve_in_place(input);
+        } catch (const std::logic_error&) { rejected = true; }
+        assertion(rejected && input == rhs, "A solve needs computed factors");
+    };
+    Matrix diagonal(2, 0, 0);
+    diagonal(0, 0) = diagonal(1, 1) = 2.;
+    Solver solver;
+    check_empty(solver);
+    solver.compute(diagonal);
+    assertion(solver.solve(rhs) == std::vector<double>({2., 4.}));
+    auto copied = solver;
+    diagonal(0, 0) = diagonal(1, 1) = 4.;
+    solver.compute(diagonal);
+    assertion(solver.solve(rhs) == std::vector<double>({1., 2.}));
+    assertion(copied.solve(rhs) == std::vector<double>({2., 4.}));
+    Solver moved(std::move(solver));
+    check_empty(solver);
+    solver = std::move(moved);
+    check_empty(moved);
+    assertion(solver.solve(rhs) == std::vector<double>({1., 2.}));
+    bool rejected = false;
+    try {
+        solver.compute(Matrix(0, 0, 0));
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assertion(rejected, "An empty matrix cannot be factored");
+    check_empty(solver);
+    solver.compute(diagonal);
+    assertion(solver.solve(rhs) == std::vector<double>({1., 2.}));
+}
+
 int main() {
     using namespace intp;
 
     Assertion assertion;
+    check_factor_lifecycle<BandMatrix<double>>(assertion);
+    check_factor_lifecycle<ExtendedBandMatrix<double>>(assertion);
 
     // Unequal bands and nonsymmetric coefficients expose transposed storage
     // access. Form the reference by matrix entries, independently of mat*x.
