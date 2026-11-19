@@ -257,6 +257,68 @@ void check_failures() {
     active.reset();
 }
 
+void check_representation_failure() {
+    using S = intp::BSpline<double, 1, 1>;
+    active = std::make_shared<Resource>();
+    auto resource = active;
+    S::ControlPointContainer c(2);
+    c(0) = 1.;
+    c(1) = 5.;
+    const std::vector<double> k{0., 0., 1., 1.};
+    S target(c, intp::util::get_range(k));
+    target.generate_polynomial_form();
+    target.release_control_points();
+    const auto* old_polynomial = target.polynomial_coef().data();
+    resource->fail_after = 0;
+    bool failed = false;
+    try {
+        target.load_ctrlPts(c);
+    } catch (const std::bad_alloc&) { failed = true; }
+    check(failed && target.polynomial_coef().data() == old_polynomial &&
+              target(S::DimArray<double>{{.5}}) == 3.,
+          "Failed control reload lost the polynomial-only field");
+    resource->fail_after = -1;
+    target.load_ctrlPts(c);
+    check(!target.has_polynomial() && target(S::DimArray<double>{{.5}}) == 3.,
+          "Retry after failed reload did not restore controls");
+
+    active = std::make_shared<Resource>();
+    S::ControlPointContainer next(3);
+    next(0) = 6.;
+    next(1) = 7.;
+    next(2) = 8.;
+    const std::vector<double> k2{2., 2., 3., 4., 4.};
+    S source(next, intp::util::get_range(k2));
+    source.generate_polynomial_form();
+    // Permit the new controls to allocate, then fail copying polynomials.
+    resource->fail_after = 1;
+    failed = false;
+    try {
+        target = source;
+    } catch (const std::bad_alloc&) { failed = true; }
+    check(failed && target.range(0) == std::make_pair(0., 1.) &&
+              target.knots_num(0) == 4 &&
+              target.control_points().dim_size(0) == 2 &&
+              target(S::DimArray<double>{{.5}}) == 3.,
+          "Failed spline copy left mixed geometry or representations");
+#ifdef INTP_ALLOCATOR_TEST_NONPROPAGATING
+    resource->fail_after = 1;
+    failed = false;
+    try {
+        target = std::move(source);
+    } catch (const std::bad_alloc&) { failed = true; }
+    check(failed && target.knots_num(0) == 4 &&
+              target(S::DimArray<double>{{.5}}) == 3. &&
+              source.knots_num(0) == 5 &&
+              source(S::DimArray<double>{{3.}}) == 7.,
+          "Failed spline move must preserve both fields");
+#endif
+    resource->fail_after = -1;
+    target = std::move(source);
+    check(target(S::DimArray<double>{{3.}}) == 7.,
+          "Retry after failed assignment lost values");
+}
+
 void check_dimensions() {
     active = std::make_shared<Resource>();
     {
@@ -320,6 +382,7 @@ int main() {
     try {
         check_lifetime();
         check_failures();
+        check_representation_failure();
         check_dimensions();
         check_alignment();
         // Independent callers must retain their own allocator identities.

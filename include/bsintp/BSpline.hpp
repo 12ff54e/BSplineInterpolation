@@ -331,6 +331,65 @@ class BSpline {
                   std::move(ctrl_points),
                   knot_iter_pairs...) {}
 
+    BSpline(const BSpline&) = default;
+    BSpline(BSpline&&) = default;
+
+    BSpline& operator=(const BSpline& source) {
+        if (this == &source) { return *this; }
+        auto knots = source.knots_;
+        control_point_type controls(size_type{},
+                                    control_points_.get_allocator());
+        poly_type polynomial(size_type{}, poly_coefs_.get_allocator());
+        // Stage using the same copy-assignment allocator policy as the target.
+        controls = source.control_points_;
+        polynomial = source.poly_coefs_;
+        try {
+            publish_copy(control_points_, controls);
+            publish_copy(poly_coefs_, polynomial);
+        } catch (...) {
+            // Allocators that propagate only on copy can still throw during
+            // publication. Keep the old geometry available for a fresh load.
+            control_points_.clear();
+            poly_coefs_.clear();
+            throw;
+        }
+        install_geometry(source, std::move(knots));
+        return *this;
+    }
+
+    BSpline& operator=(BSpline&& source) noexcept(
+        std::is_nothrow_move_assignable<control_point_type>::value &&
+        std::is_nothrow_move_assignable<poly_type>::value &&
+        std::is_nothrow_move_assignable<DimArray<KnotContainer>>::value &&
+        std::is_nothrow_copy_assignable<DimArray<knot_type>>::value &&
+        std::is_nothrow_copy_assignable<
+            DimArray<std::pair<knot_type, knot_type>>>::value) {
+        if (this == &source) { return *this; }
+        using Traits =
+            std::allocator_traits<typename control_point_type::allocator_type>;
+        if (!Traits::propagate_on_container_move_assignment::value &&
+            (control_points_.get_allocator() !=
+                 source.control_points_.get_allocator() ||
+             poly_coefs_.get_allocator() !=
+                 source.poly_coefs_.get_allocator())) {
+            // Either transfer may allocate. Finish both before consuming
+            // the source geometry or replacing the target's coefficients.
+            control_point_type controls(source.control_points_,
+                                        control_points_.get_allocator());
+            poly_type polynomial(source.poly_coefs_,
+                                 poly_coefs_.get_allocator());
+            control_points_ = std::move(controls);
+            poly_coefs_ = std::move(polynomial);
+            source.control_points_.clear();
+            source.poly_coefs_.clear();
+        } else {
+            control_points_ = std::move(source.control_points_);
+            poly_coefs_ = std::move(source.poly_coefs_);
+        }
+        install_geometry(source, std::move(source.knots_));
+        return *this;
+    }
+
     // Generated even-periodic interpolation grids carry one extra right knot.
     // With controls present their compact extent disambiguates both formats.
     void load_knots(size_type d,
@@ -393,7 +452,7 @@ class BSpline {
                         ? generate_cell_layout(controls)
                         : control_point_type(size_type{},
                                              control_points_.get_allocator());
-        control_points_ = std::move(next);
+        install_controls(std::move(next));
         poly_coefs_.clear();
         update_knot_extents(shape);
     }
@@ -403,7 +462,7 @@ class BSpline {
                                          ControlPointContainer>::value,
                             void>::type load_ctrlPts(C&& controls) {
         const auto shape = checked_control_shape(controls);
-        control_points_ = std::forward<C>(controls);
+        install_controls(std::forward<C>(controls));
         poly_coefs_.clear();
         update_knot_extents(shape);
     }
@@ -449,13 +508,20 @@ class BSpline {
         if (!std::isfinite(factor)) {
             throw std::invalid_argument("B-spline scale factor must be finite");
         }
-        auto* cp = control_points_.data();
-        for (size_type i = 0; i < control_points_.size(); ++i) {
-            cp[i] = factor * cp[i];
-        }
-        auto* poly = poly_coefs_.data();
-        for (size_type i = 0; i < poly_coefs_.size(); ++i) {
-            poly[i] = factor * poly[i];
+        if (noexcept(std::declval<val_type&>() =
+                         factor * std::declval<val_type&>())) {
+            scale_buffer(control_points_, factor);
+            scale_buffer(poly_coefs_, factor);
+        } else {
+            // A user-defined product or assignment can throw mid-buffer.
+            // Preserve both representations until both products complete.
+            control_point_type controls(control_points_,
+                                        control_points_.get_allocator());
+            poly_type polynomial(poly_coefs_, poly_coefs_.get_allocator());
+            scale_buffer(controls, factor);
+            scale_buffer(polynomial, factor);
+            control_points_ = std::move(controls);
+            poly_coefs_ = std::move(polynomial);
         }
     }
 
@@ -886,6 +952,61 @@ class BSpline {
         if (control_points_.size() == 0 && !has_polynomial()) {
             throw std::logic_error("B-spline evaluation requires coefficients");
         }
+    }
+
+    template <typename M>
+    static void publish_copy(M& target, M& staged) {
+        using Traits = std::allocator_traits<typename M::allocator_type>;
+        if (Traits::propagate_on_container_copy_assignment::value &&
+            !Traits::propagate_on_container_move_assignment::value &&
+            target.get_allocator() != staged.get_allocator()) {
+            target = staged;
+        } else {
+            target = std::move(staged);
+        }
+    }
+
+    template <typename M>
+    static void scale_buffer(M& mesh, knot_type factor) {
+        auto* values = mesh.data();
+        for (size_type i = 0; i < mesh.size(); ++i) {
+            values[i] = factor * values[i];
+        }
+    }
+
+    void install_controls(const control_point_type& controls) {
+        control_point_type staged(size_type{}, control_points_.get_allocator());
+        staged = controls;
+        try {
+            publish_copy(control_points_, staged);
+        } catch (...) {
+            control_points_.clear();
+            throw;
+        }
+    }
+
+    void install_controls(control_point_type&& controls) {
+        using Traits =
+            std::allocator_traits<typename control_point_type::allocator_type>;
+        if (!Traits::propagate_on_container_move_assignment::value &&
+            control_points_.get_allocator() != controls.get_allocator()) {
+            control_point_type staged(size_type{},
+                                      control_points_.get_allocator());
+            staged = std::move(controls);
+            control_points_ = std::move(staged);
+        } else {
+            control_points_ = std::move(controls);
+        }
+    }
+
+    void install_geometry(const BSpline& source,
+                          DimArray<KnotContainer>&& knots) {
+        knots_ = std::move(knots);
+        periodicity_ = source.periodicity_;
+        uniform_ = source.uniform_;
+        knot_spacing_inv_ = source.knot_spacing_inv_;
+        range_ = source.range_;
+        knot_extents_ = source.knot_extents_;
     }
 
     size_type control_extent(size_type d) const {
