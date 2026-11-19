@@ -99,31 +99,42 @@ __global__ void solve_lines_kernel(FactorView<U> factor,
                                    std::size_t lines) {
     const auto n = factor.count;
     const auto band = factor.bandwidth;
+    const auto column_width = 2 * band + 1;
+    const auto corner_begin = n - band;
+    const U* upper_right = factor.entries + factor.main_size();
+    const U* lower_left = upper_right + factor.corner_size();
     const auto step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
     auto line = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     while (line < lines) {
         T* rhs = controls + (line / stride) * n * stride + line % stride;
         for (std::size_t j = 0; j < n; ++j) {
+            const U* column = factor.entries + j * column_width;
+            const T pivot = rhs[j * stride];
             const auto stop = j + 1 + (band < n - j - 1 ? band : n - j - 1);
             for (std::size_t i = j + 1; i < stop; ++i) {
-                rhs[i * stride] -= factor(i, j) * rhs[j * stride];
+                rhs[i * stride] -= column[band + (i - j)] * pivot;
             }
             if (factor.periodic) {
-                const auto corner = n - band > stop ? n - band : stop;
+                const auto corner = corner_begin > stop ? corner_begin : stop;
                 for (std::size_t i = corner; i < n; ++i) {
-                    rhs[i * stride] -= factor(i, j) * rhs[j * stride];
+                    rhs[i * stride] -=
+                        lower_left[j * band + (i - corner_begin)] * pivot;
                 }
             }
         }
         for (std::size_t j = n; j-- > 0;) {
-            rhs[j * stride] /= factor(j, j);
+            const U* column = factor.entries + j * column_width;
+            T pivot = rhs[j * stride];
+            pivot /= column[band];
+            rhs[j * stride] = pivot;
             const auto first = j < band ? 0 : j - band;
             for (std::size_t i = first; i < j; ++i) {
-                rhs[i * stride] -= factor(i, j) * rhs[j * stride];
+                rhs[i * stride] -= column[band - (j - i)] * pivot;
             }
-            if (factor.periodic && j >= n - band) {
+            if (factor.periodic && j >= corner_begin) {
                 for (std::size_t i = 0; i < first; ++i) {
-                    rhs[i * stride] -= factor(i, j) * rhs[j * stride];
+                    rhs[i * stride] -=
+                        upper_right[i * band + (j - corner_begin)] * pivot;
                 }
             }
         }
