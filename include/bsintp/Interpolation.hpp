@@ -391,7 +391,7 @@ class InterpolationFunction {
             }
         }
 
-        spline_.load_knots(dim_ind, std::move(xs));
+        spline_.load_knots(dim_ind, std::move(xs), periodic && order % 2 == 0);
         spline_.set_uniform(dim_ind);
     }
 
@@ -492,7 +492,7 @@ class InterpolationFunction {
             for (const auto& c : xs) { out << c << '\n'; }
         });
 
-        spline_.load_knots(dim_ind, std::move(xs));
+        spline_.load_knots(dim_ind, std::move(xs), periodic && order % 2 == 0);
     }
 
     template <typename... Ts, size_type... di>

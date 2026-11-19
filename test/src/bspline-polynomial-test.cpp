@@ -39,10 +39,8 @@ void check_proxy(
             } catch (const std::invalid_argument&) { rejected = true; }
             assertion(rejected, "Proxies must reject released control points");
         }
-#ifndef INTP_CELL_LAYOUT
         check_close(after_release(reference), reference.derivative_at(coords),
                     assertion);
-#endif
     }
 }
 
@@ -185,6 +183,69 @@ void check_layout(Assertion& assertion) {
     }
 }
 
+void check_staged_geometry(Assertion& assertion) {
+    using S = intp::BSpline<double, 1, 2>;
+    S::ControlPointContainer controls(4);
+    for (std::size_t i = 0; i < controls.size(); ++i) { controls(i) = i; }
+    auto knots = make_knots(controls.size(), S::order, true, true);
+    S reference({true}, controls, intp::util::get_range(knots));
+    const auto x = S::DimArray<double>{{knots[5] + .25}};
+    S staged(S::DimArray<bool>{{true}});
+    bool rejected = false;
+    try {
+        staged(x);
+    } catch (const std::logic_error&) { rejected = true; }
+    assertion(rejected, "Empty splines must reject value evaluation");
+    // Both geometry-first and controls-first incremental construction work.
+    staged.load_knots(0, knots);
+    check_close(staged.pre_calc_coef({{{x[0], 2}}})(reference), reference(x),
+                assertion);
+    staged.load_ctrlPts(controls);
+    staged.load_knots(0, knots);
+    check_close(staged(x), reference(x), assertion);
+    assertion(staged.range(0) == reference.range(0),
+              "Reloading raw even-periodic knots must preserve the period");
+    S partial(S::DimArray<bool>{{true}});
+    partial.load_ctrlPts(controls);
+    rejected = false;
+    try {
+        partial.generate_polynomial_form();
+    } catch (const std::logic_error&) { rejected = true; }
+    assertion(rejected, "Polynomial generation needs knots on every axis");
+    knots.push_back(knots.back() + .5);
+    partial.load_knots(0,
+                       knots);  // the existing controls identify the extra knot
+    check_close(partial(x), reference(x), assertion);
+    assertion(partial.range(0) == reference.range(0),
+              "Padded knots must give the same periodic domain");
+    partial.generate_polynomial_form();
+    rejected = false;
+    try {
+        partial.load_knots(0, {});
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assertion(rejected && partial.has_polynomial(),
+              "Invalid knot loads must preserve coefficients");
+    partial.release_control_points();
+    rejected = false;
+    try {
+        partial.load_ctrlPts(S::ControlPointContainer(2));
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assertion(rejected && partial.has_polynomial(),
+              "Incompatible control loads must preserve coefficients");
+    check_close(partial(x), reference(x), assertion);
+    partial.load_ctrlPts(S::ControlPointContainer(0));
+    assertion(!partial.has_polynomial() && partial.control_points().size() == 0,
+              "Loading empty controls returns to a geometry-only spline");
+    partial.load_ctrlPts(controls);
+    check_close(partial(x), reference(x), assertion);
+    using Constant = intp::BSpline<double, 1, 0>;
+    Constant c;
+    c.load_knots(0, {0., 1.});
+    c.set_uniform(0);
+    assertion(c.knot_spacing_inv(0) == 1.,
+              "A single span has a finite uniform spacing");
+}
+
 void check_updates(Assertion& assertion) {
     using Spline = intp::BSpline<double, 1, 3>;
     Spline empty;
@@ -280,5 +341,6 @@ int main() {
     check_layout<3, 4>(assertion);
     check_layout<3, 5>(assertion);
     check_updates(assertion);
+    check_staged_geometry(assertion);
     return assertion.status();
 }
