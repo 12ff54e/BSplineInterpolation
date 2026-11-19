@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -39,6 +40,18 @@ static inline void* allocate_aligned_memory(std::size_t align,
 #endif
     return ptr;
 }
+template <typename T, Alignment Align>
+T* allocate_aligned_elements(std::size_t count) {
+    if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+        throw std::bad_alloc();
+    }
+    const auto requested = static_cast<std::size_t>(Align);
+    const auto alignment = requested < alignof(T) ? alignof(T) : requested;
+    void* ptr = allocate_aligned_memory(alignment, count * sizeof(T));
+    if (ptr == nullptr && count != 0) { throw std::bad_alloc(); }
+    return static_cast<T*>(ptr);
+}
+
 static inline void deallocate_aligned_memory(void* ptr) noexcept {
 #ifdef _MSC_VER
     _aligned_free(ptr);
@@ -89,7 +102,7 @@ class AlignedAllocator {
     AlignedAllocator(const AlignedAllocator<U, Align>&) noexcept {}
 
     size_type max_size() const noexcept {
-        return (size_type(~0) - size_type(Align)) / sizeof(T);
+        return std::numeric_limits<size_type>::max() / sizeof(T);
     }
 
     pointer address(reference x) const noexcept { return std::addressof(x); }
@@ -101,11 +114,7 @@ class AlignedAllocator {
     pointer allocate(
         size_type n,
         typename AlignedAllocator<void, Align>::const_pointer = nullptr) {
-        const size_type alignment = static_cast<size_type>(Align);
-        void* ptr = detail::allocate_aligned_memory(alignment, n * sizeof(T));
-        if (ptr == nullptr) { throw std::bad_alloc(); }
-
-        return reinterpret_cast<pointer>(ptr);
+        return detail::allocate_aligned_elements<T, Align>(n);
     }
 
     void deallocate(pointer p, size_type) noexcept {
@@ -145,7 +154,7 @@ class AlignedAllocator<const T, Align> {
     AlignedAllocator(const AlignedAllocator<U, Align>&) noexcept {}
 
     size_type max_size() const noexcept {
-        return (size_type(~0) - size_type(Align)) / sizeof(T);
+        return std::numeric_limits<size_type>::max() / sizeof(T);
     }
 
     const_pointer address(const_reference x) const noexcept {
@@ -155,15 +164,11 @@ class AlignedAllocator<const T, Align> {
     pointer allocate(
         size_type n,
         typename AlignedAllocator<void, Align>::const_pointer = 0) {
-        const size_type alignment = static_cast<size_type>(Align);
-        void* ptr = detail::allocate_aligned_memory(alignment, n * sizeof(T));
-        if (ptr == nullptr) { throw std::bad_alloc(); }
-
-        return reinterpret_cast<pointer>(ptr);
+        return detail::allocate_aligned_elements<T, Align>(n);
     }
 
     void deallocate(pointer p, size_type) noexcept {
-        return detail::deallocate_aligned_memory(p);
+        return detail::deallocate_aligned_memory(const_cast<T*>(p));
     }
 
     template <class U, class... Args>
