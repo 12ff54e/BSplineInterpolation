@@ -45,10 +45,32 @@ void check_factor_lifecycle(Assertion& assertion) {
     };
     Matrix diagonal(2, 0, 0);
     diagonal(0, 0) = diagonal(1, 1) = 2.;
+    auto source = diagonal;
+    Matrix transferred(std::move(source));
+    assertion(source.dim() == 0 && source.lower_band_width() == 0 &&
+              source.upper_band_width() == 0);
+    source = std::move(transferred);
+    assertion(transferred.dim() == 0 && source.dim() == 2);
+    Solver from_transfer(std::move(source));
+    assertion(source.dim() == 0 &&
+              from_transfer.solve(rhs) == std::vector<double>({2., 4.}));
+    try {
+        from_transfer.compute(source);
+        assertion(false, "Moved-out matrix cannot supply new factors");
+    } catch (const std::invalid_argument&) {}
+    source = diagonal;
+    from_transfer.compute(source);
+    assertion(from_transfer.solve(rhs) == std::vector<double>({2., 4.}));
     Solver solver;
     check_empty(solver);
     solver.compute(diagonal);
     assertion(solver.solve(rhs) == std::vector<double>({2., 4.}));
+    std::vector<double> short_rhs{4.};
+    try {
+        solver.solve_in_place(short_rhs);
+        assertion(false, "A short right-hand side must be rejected");
+    } catch (const std::invalid_argument&) {}
+    assertion(short_rhs.front() == 4.);
     auto copied = solver;
     diagonal(0, 0) = diagonal(1, 1) = 4.;
     solver.compute(diagonal);

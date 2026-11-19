@@ -2,6 +2,7 @@
 #define INTP_BANDMATRIX
 
 #include <iostream>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -30,6 +31,40 @@ class BandMatrix {
         : n_(n), p_(p), q_(q), bands_{n_, 1 + p_ + q_} {}
 
     BandMatrix() : BandMatrix(0, 0, 0) {}
+
+    BandMatrix(const BandMatrix&) = default;
+    BandMatrix(BandMatrix&& other) noexcept(
+        std::is_nothrow_move_constructible<decltype(bands_)>::value)
+        : n_(other.n_),
+          p_(other.p_),
+          q_(other.q_),
+          bands_(std::move(other.bands_)) {
+        other.clear_shape();
+    }
+
+    BandMatrix& operator=(const BandMatrix& other) {
+        if (this != &other) {
+            clear_shape();
+            bands_ = other.bands_;
+            n_ = other.n_;
+            p_ = other.p_;
+            q_ = other.q_;
+        }
+        return *this;
+    }
+    BandMatrix& operator=(BandMatrix&& other) noexcept(
+        std::is_nothrow_move_assignable<decltype(bands_)>::value) {
+        if (this != &other) {
+            const auto n = other.n_, p = other.p_, q = other.q_;
+            clear_shape();
+            other.clear_shape();
+            bands_ = std::move(other.bands_);
+            n_ = n;
+            p_ = p;
+            q_ = q;
+        }
+        return *this;
+    }
 
     // properties
 
@@ -66,6 +101,9 @@ class BandMatrix {
      */
     template <typename Vec>
     util::remove_cvref_t<Vec> operator*(const Vec& x) const {
+        if (x.size() != n_) {
+            throw std::invalid_argument("Matrix and vector dimensions differ");
+        }
         util::remove_cvref_t<Vec> xx(x.size());
         for (size_type i = 0; i < x.size(); ++i) {
             for (size_type j = q_ > i ? q_ - i : 0;
@@ -91,6 +129,8 @@ class BandMatrix {
     }
 
    protected:
+    void clear_shape() noexcept { n_ = p_ = q_ = 0; }
+
     size_type n_;
     size_type p_, q_;
     Mesh<val_type, 2, allocator_type> bands_;
@@ -106,10 +146,23 @@ class ExtendedBandMatrix : public BandMatrix<T, Alloc> {
 
     ExtendedBandMatrix(size_type dim, size_type lower, size_type upper)
         : base_type(dim, lower, upper),
-          right_side_bands_{dim - upper - 1, lower},
-          bottom_side_bands_{dim - lower - 1, upper} {}
+          right_side_bands_{side_rows(dim, upper), lower},
+          bottom_side_bands_{side_rows(dim, lower), upper} {}
 
-    ExtendedBandMatrix() : ExtendedBandMatrix(1, 0, 0) {}
+    ExtendedBandMatrix() : ExtendedBandMatrix(0, 0, 0) {}
+
+    ExtendedBandMatrix(const ExtendedBandMatrix&) = default;
+    ExtendedBandMatrix(ExtendedBandMatrix&&) = default;
+
+    ExtendedBandMatrix& operator=(const ExtendedBandMatrix& other) {
+        return assign(other);
+    }
+
+    ExtendedBandMatrix& operator=(ExtendedBandMatrix&& other) noexcept(
+        std::is_nothrow_move_assignable<base_type>::value &&
+        std::is_nothrow_move_assignable<decltype(right_side_bands_)>::value) {
+        return assign(std::move(other));
+    }
 
     val_type& main_bands_val(size_type i, size_type j) {
         return base_type::operator()(i, j);
@@ -147,6 +200,9 @@ class ExtendedBandMatrix : public BandMatrix<T, Alloc> {
 
     template <typename Iter>
     util::remove_cvref_t<Iter> operator*(const Iter& x) const {
+        if (x.size() != n_) {
+            throw std::invalid_argument("Matrix and vector dimensions differ");
+        }
         util::remove_cvref_t<Iter> xx(x.size());
         for (size_type i = 0; i < x.size(); ++i) {
             for (size_type j = i > p_ ? i - p_ : 0;
@@ -163,7 +219,7 @@ class ExtendedBandMatrix : public BandMatrix<T, Alloc> {
         }
 
         // bottom side bands
-        for (size_type j = 0; j < n_ - p_ - 1; ++j) {
+        for (size_type j = 0; j + p_ + 1 < n_; ++j) {
             for (size_type i = std::max(n_ - q_, j + p_ + 1); i < n_; ++i) {
                 xx[i] += side_bands_val(i, j) * x[j];
             }
@@ -172,6 +228,30 @@ class ExtendedBandMatrix : public BandMatrix<T, Alloc> {
     }
 
    private:
+    static size_type side_rows(size_type dim, size_type width) {
+        if (dim == 0 && width == 0) { return 0; }
+        if (width >= dim) {
+            throw std::invalid_argument("Matrix bandwidth exceeds dimension");
+        }
+        return dim - width - 1;
+    }
+
+    template <typename Mat>
+    ExtendedBandMatrix& assign(Mat&& other) {
+        if (this != &other) {
+            const auto n = other.n_, p = other.p_, q = other.q_;
+            base_type::operator=(std::forward<Mat>(other));
+            // Publish the new dimensions only after all three buffers agree.
+            this->clear_shape();
+            right_side_bands_ = std::forward<Mat>(other).right_side_bands_;
+            bottom_side_bands_ = std::forward<Mat>(other).bottom_side_bands_;
+            n_ = n;
+            p_ = p;
+            q_ = q;
+        }
+        return *this;
+    }
+
     Mesh<val_type, 2, allocator_type> right_side_bands_;
     Mesh<val_type, 2, allocator_type> bottom_side_bands_;
 
