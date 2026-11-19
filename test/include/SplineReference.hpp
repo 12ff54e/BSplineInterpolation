@@ -88,7 +88,7 @@ std::size_t reference_cell(const Spline& spline,
                            typename Spline::knot_type& x) {
     using T = typename Spline::knot_type;
     const auto [left, right] = spline.range(0);
-    if (spline.periodicity(0)) {
+    if (spline.periodicity(0) && (x < left || x >= right)) {
         // Scalar reduction isolates knot lookup from basis evaluation. Exact
         // binary-period identities test wrapping separately in the fixtures.
         x = left + std::fmod(x - left, right - left) +
