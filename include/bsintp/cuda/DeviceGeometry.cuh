@@ -4,6 +4,7 @@
 #include <bsintp/Interpolation.hpp>
 #include <bsintp/cuda/DeviceSpline.cuh>
 #include <bsintp/cuda/GeometryView.cuh>
+#include <bsintp/cuda/detail/GeometryKernels.cuh>
 
 #include <array>
 
@@ -149,6 +150,7 @@ class DeviceGeometry {
 
     void prepare(const axes_type& inputs) {
         std::size_t stride = 1, input_size = 1;
+        std::array<std::size_t, D> knot_bytes{}, factor_bytes{};
         for (std::size_t d = D; d-- > 0;) {
             const auto& input = inputs[d];
             auto count = input.input_count;
@@ -179,15 +181,94 @@ class DeviceGeometry {
                                                : 0;
             const auto total =
                 detail::geometry_sum(main, detail::checked_product(2, corner));
-            factors_[d] = detail::allocate_device_buffer<U>(
-                detail::checked_product(total, sizeof(U)));
-            knots_[d] = detail::allocate_device_buffer<U>(
-                detail::checked_product(a.knot_count, sizeof(U)));
-            a.knots = knots_[d].get();
-            f.entries = factors_[d].get();
+            factor_bytes[d] = detail::checked_product(total, sizeof(U));
+            knot_bytes[d] = detail::checked_product(a.knot_count, sizeof(U));
+        }
+        for (std::size_t d = 0; d < D; ++d) {
+            factors_[d] = detail::allocate_device_buffer<U>(factor_bytes[d]);
+            knots_[d] = detail::allocate_device_buffer<U>(knot_bytes[d]);
+            view_.axes[d].knots = knots_[d].get();
+            view_.factors[d].entries = factors_[d].get();
         }
     }
 };
+
+template <std::size_t D, std::size_t O, typename U>
+void DeviceGeometry<D, O, U>::build(const axes_type& inputs,
+                                    cudaStream_t stream) {
+    for (const auto& input : inputs) {
+        if (input.uniform_spacing
+                ? !(std::isfinite(input.lower) && std::isfinite(input.upper) &&
+                    input.lower < input.upper &&
+                    std::isfinite(input.upper - input.lower))
+                : input.coordinates == nullptr) {
+            throw std::invalid_argument(
+                "Invalid CUDA geometry axis description");
+        }
+    }
+    DeviceGeometry next;
+    next.prepare(inputs);
+    auto status = detail::allocate_device_buffer<int>(sizeof(int));
+    int result = 0;
+    constexpr unsigned threads = 128;
+    const auto grid = [](std::size_t n) {
+        return static_cast<unsigned>(
+            std::min<std::size_t>(65535, 1 + (n - 1) / 128));
+    };
+    try {
+        detail::check_cuda(
+            cudaMemsetAsync(status.get(), 0, sizeof(int), stream),
+            "Initializing CUDA geometry status");
+        for (std::size_t d = 0; d < D; ++d) {
+            auto& a = next.view_.axes[d];
+            const auto f = next.view_.factors[d];
+            auto* entries = next.factors_[d].get();
+            detail::check_cuda(
+                cudaMemsetAsync(
+                    entries, 0,
+                    (f.main_size() + 2 * f.corner_size()) * sizeof(U), stream),
+                "Clearing CUDA factor storage");
+            detail::generate_geometry_knots<O>
+                <<<grid(a.knot_count), threads, 0, stream>>>(
+                    inputs[d], a, next.knots_[d].get(), status.get());
+            detail::check_cuda(cudaGetLastError(), "Generating CUDA knots");
+            detail::assemble_geometry_rows<O>
+                <<<grid(a.control_count), threads, 0, stream>>>(
+                    inputs[d], a, f, entries, status.get());
+            detail::check_cuda(cudaGetLastError(),
+                               "Assembling CUDA interpolation matrix");
+            detail::factor_geometry_axis<<<1, threads, 0, stream>>>(
+                f, entries, status.get());
+            detail::check_cuda(cudaGetLastError(),
+                               "Factoring CUDA interpolation matrix");
+            const auto end = a.periodic ? O + a.control_count : a.control_count;
+            detail::check_cuda(cudaMemcpyAsync(&a.lower, a.knots + O, sizeof(U),
+                                               cudaMemcpyDeviceToHost, stream),
+                               "Reading CUDA lower bound");
+            detail::check_cuda(
+                cudaMemcpyAsync(&a.upper, a.knots + end, sizeof(U),
+                                cudaMemcpyDeviceToHost, stream),
+                "Reading CUDA upper bound");
+        }
+        detail::check_cuda(cudaMemcpyAsync(&result, status.get(), sizeof(int),
+                                           cudaMemcpyDeviceToHost, stream),
+                           "Reading CUDA geometry status");
+        detail::check_cuda(cudaStreamSynchronize(stream),
+                           "Finishing CUDA geometry construction");
+    } catch (...) {
+        cudaStreamSynchronize(stream);
+        throw;
+    }
+    if (result == 1) {
+        throw std::invalid_argument(
+            "CUDA axis coordinates must be finite and increasing");
+    }
+    if (result) {
+        throw std::domain_error(
+            "No finite unpivoted CUDA spline factorization");
+    }
+    *this = std::move(next);
+}
 
 }  // namespace cuda
 }  // namespace intp
