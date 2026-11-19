@@ -339,6 +339,49 @@ void vector_and_reuse() {
             "source address overflow preserves snapshot");
 }
 
+__global__ void set_control(double* c, double value) {
+    *c = value;
+}
+
+void short_periodic_stream_order() {
+    // A cubic span with a single distinct control wraps all four basis
+    // functions onto the same sample. Regenerate between two consumers
+    // without synchronizing between conversion, evaluation and replacement.
+    Managed<double> knots(8), control(1), coordinates(4), out(8);
+    Managed<std::size_t> orders(4);
+    for (int i = 0; i < 8; ++i) { knots.p[i] = (i - 3) * 1.5; }
+    const double points[] = {-6., .375, 1.5, 15.1};
+    std::copy_n(points, 4, coordinates.p);
+    const std::size_t partial[] = {0, 1, 2, 3};
+    std::copy_n(partial, 4, orders.p);
+    control.p[0] = -11.;
+    SplineView<double, 1, 3> src{control.p,
+                                 {{knots.p, 8, 1, 1, 0., 1.5, true}}};
+    Stream stream;
+    DevicePolynomial<double, 1, 3> owner;
+    owner.generate(src, stream);
+    const auto* initial = owner.view().coefficients;
+    detail::check_cuda(derivative_batch(owner.view(), coordinates.p, orders.p,
+                                        out.p, 4, stream),
+                       "read first generated snapshot");
+    set_control<<<1, 1, 0, stream>>>(control.p, 29.);
+    detail::check_cuda(cudaGetLastError(), "replace compact field on stream");
+    owner.generate(src, stream);
+    require(owner.view().coefficients == initial,
+            "in-flight polynomial allocation reuse");
+    detail::check_cuda(derivative_batch(owner.view(), coordinates.p, orders.p,
+                                        out.p + 4, 4, stream),
+                       "read regenerated snapshot");
+    stream.sync();
+    for (std::size_t i = 0; i < 8; ++i) {
+        near(out.p[i],
+             i == 0   ? -11.
+             : i == 4 ? 29.
+                      : 0.,
+             6e-14, "single-control periodic stream order");
+    }
+}
+
 void high_order() {
     // Degree seven Bernstein controls for t^7 on [-2,2]. This tests the
     // normalized basis conversion and seventh derivative independently.
@@ -441,6 +484,7 @@ int main() {
         uploaded_bilinear();
         repeated_knots();
         vector_and_reuse();
+        short_periodic_stream_order();
         high_order();
         extreme_spans();
         mixed_periodic_field();
