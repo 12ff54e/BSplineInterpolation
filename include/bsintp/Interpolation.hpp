@@ -301,8 +301,8 @@ class InterpolationFunction {
    private:
     spline_type spline_;
 
-    DimArray<coord_type> dx_;
-    DimArray<bool> uniform_;
+    DimArray<coord_type> dx_{};
+    DimArray<bool> uniform_{};
 
     // auxiliary methods
 
@@ -564,7 +564,7 @@ class InterpolationFunction1D
     InterpolationFunction1D() = default;
 
     InterpolationFunction1D(const base& b) : base{b} {}
-    InterpolationFunction1D(base&& b) : base{b} {}
+    InterpolationFunction1D(base&& b) : base{std::move(b)} {}
 };
 
 }  // namespace intp
