@@ -223,6 +223,12 @@ class BSpline {
                                                          knot_type& x,
                                                          size_type hint,
                                                          size_type last) const {
+        if (dim_ind >= dim || knots_[dim_ind].empty()) {
+            throw std::logic_error(
+                "Knot lookup requires a populated B-spline axis");
+        }
+        last = std::max(order, std::min(last, knots_num(dim_ind) - order - 2));
+        hint = std::max(order, std::min(hint, last));
         if (periodicity_[dim_ind]) {
             const auto left = range(dim_ind).first;
             const auto right = range(dim_ind).second;
@@ -267,7 +273,7 @@ class BSpline {
     INTP_ALWAYS_INLINE knot_const_iterator get_knot_iter(size_type dim_ind,
                                                          knot_type& x,
                                                          size_type hint) const {
-        return get_knot_iter(dim_ind, x, hint, knots_num(dim_ind) - order - 2);
+        return get_knot_iter(dim_ind, x, hint, static_cast<size_type>(-1));
     }
 
     template <typename C, size_type... indices>
@@ -300,79 +306,106 @@ class BSpline {
             ControlPointContainer ctrl_pts,
             std::pair<InputIters, InputIters>... knot_iter_pairs)
         : periodicity_(periodicity),
-          knots_{
-              KnotContainer(knot_iter_pairs.first, knot_iter_pairs.second)...},
 #ifdef INTP_CELL_LAYOUT
-          control_points_(generate_cell_layout(ctrl_pts)),
+          control_points_(size_type{}),
 #else
           control_points_(std::move(ctrl_pts)),
 #endif
-          poly_coefs_(size_type{}),
-          range_{std::make_pair(
-              (knot_iter_pairs.first)[order],
-              (knot_iter_pairs.second)[-static_cast<int>(order) - 1])...} {
-        for (size_type d = 0; d < dim; ++d) {
-            INTP_ASSERT(knots_[d].size() - ctrl_pts.dim_size(d) ==
-                            (periodicity_[d] ? 2 * order + 1 : order + 1),
-                        std::string("Inconsistency between knot number and "
-                                    "control point number at dimension ") +
-                            std::to_string(d));
-        }
+          poly_coefs_(size_type{}) {
+        static_assert(sizeof...(InputIters) == dim,
+                      "Provide one knot vector per dimension");
+        size_type d = 0;
+        (void)std::array<std::nullptr_t, dim>{
+            (load_knots(d++, KnotContainer(knot_iter_pairs.first,
+                                           knot_iter_pairs.second)),
+             nullptr)...};
+#ifdef INTP_CELL_LAYOUT
+        load_ctrlPts(ctrl_pts);
+#endif
     }
 
     template <typename... InputIters>
     BSpline(ControlPointContainer ctrl_points,
             std::pair<InputIters, InputIters>... knot_iter_pairs)
-        : BSpline(DimArray<bool>{}, ctrl_points, knot_iter_pairs...) {}
+        : BSpline(DimArray<bool>{},
+                  std::move(ctrl_points),
+                  knot_iter_pairs...) {}
 
-    template <typename C>
-    typename std::enable_if<
-        std::is_same<typename std::remove_reference<C>::type,
-                     KnotContainer>::value,
-        void>::type
-    load_knots(size_type dim_ind, C&& _knots) {
+    // Generated even-periodic interpolation grids carry one extra right knot.
+    // With controls present their compact extent disambiguates both formats.
+    void load_knots(size_type d,
+                    KnotContainer knots,
+                    bool extra_periodic_knot = false) {
+        if (d >= dim) { throw std::out_of_range("Invalid B-spline axis"); }
         if (control_points_.size() == 0 && has_polynomial()) {
             throw std::logic_error(
                 "Load control points before changing knots after release");
         }
-        knots_[dim_ind] = std::forward<C>(_knots);
-        uniform_[dim_ind] = false;
-        knot_spacing_inv_[dim_ind] = knot_type{};
-        range_[dim_ind].first = knots_[dim_ind][order];
-        range_[dim_ind].second =
-            knots_[dim_ind][knots_[dim_ind].size() - order -
-                            (periodicity(dim_ind) && order % 2 == 0 ? 2 : 1)];
-        poly_coefs_ = poly_type(size_type{});
+        if (extra_periodic_knot && !(periodicity(d) && order % 2 == 0)) {
+            throw std::invalid_argument("Unexpected extra periodic knot");
+        }
+        if (knots.size() < 2 * (order + 1) + extra_periodic_knot) {
+            throw std::invalid_argument("Too few B-spline knots");
+        }
+        const size_type padding = periodicity(d) ? 2 * order + 1 : order + 1;
+        auto count = knots.size() - padding - extra_periodic_knot;
+        if (control_points_.size() != 0) {
+            count = control_extent(d);
+            check_knot_count(d, knots.size(), count);
+            if (extra_periodic_knot && knots.size() - padding - 1 != count) {
+                throw std::invalid_argument("Inconsistent periodic knot count");
+            }
+        }
+        poly_coefs_.clear();
+        knots_[d] = std::move(knots);
+        set_knot_extent(d, count);
+        uniform_[d] = false;
+        knot_spacing_inv_[d] = knot_type{};
     }
 
-    /**
-     * @brief Mark a dimension as uniform and pre-compute the base spline
-     * lookup table for fast evaluation. This can only be set by
-     * InterpolationFunction
-     *
-     * @param dim_ind dimension index
-     * @param spacing uniform knot spacing
-     */
-    void set_uniform(size_type dim_ind) {
-        uniform_[dim_ind] = true;
-        knot_spacing_inv_[dim_ind] =
-            knot_type{1} /
-            (knots_[dim_ind][order + 2] - knots_[dim_ind][order + 1]);
+    /** Mark a known uniform grid and cache its knot spacing. */
+    void set_uniform(size_type d) {
+        if (d >= dim) { throw std::out_of_range("Invalid B-spline axis"); }
+        const auto& knots = knots_[d];
+        if (knots.empty()) {
+            throw std::logic_error("Load knots before marking an axis uniform");
+        }
+        // A minimal grid has no pair of interior knots. Its only span still
+        // supplies a finite spacing (including the order-zero case).
+        auto spacing = knots.size() > order + 2
+                           ? knots[order + 2] - knots[order + 1]
+                           : knot_type{};
+        if (!(spacing > knot_type{})) {
+            spacing = knots[order + 1] - knots[order];
+        }
+        if (!(spacing > knot_type{})) {
+            throw std::invalid_argument(
+                "Uniform B-spline spacing must be positive");
+        }
+        knot_spacing_inv_[d] = knot_type{1} / spacing;
+        uniform_[d] = true;
     }
 
 #ifdef INTP_CELL_LAYOUT
-    void load_ctrlPts(const ControlPointContainer& control_points) {
-        control_points_ = generate_cell_layout(control_points);
-        poly_coefs_ = poly_type(size_type{});
+    void load_ctrlPts(const ControlPointContainer& controls) {
+        const auto shape = checked_control_shape(controls);
+        auto next = controls.size()
+                        ? generate_cell_layout(controls)
+                        : control_point_type(size_type{},
+                                             control_points_.get_allocator());
+        control_points_ = std::move(next);
+        poly_coefs_.clear();
+        update_knot_extents(shape);
     }
 #else
     template <typename C>
-    typename std::enable_if<
-        std::is_same<typename std::remove_reference<C>::type,
-                     ControlPointContainer>::value,
-        void>::type load_ctrlPts(C&& control_points) {
-        control_points_ = std::forward<C>(control_points);
-        poly_coefs_ = poly_type(size_type{});
+    typename std::enable_if<std::is_same<typename std::decay<C>::type,
+                                         ControlPointContainer>::value,
+                            void>::type load_ctrlPts(C&& controls) {
+        const auto shape = checked_control_shape(controls);
+        control_points_ = std::forward<C>(controls);
+        poly_coefs_.clear();
+        update_knot_extents(shape);
     }
 #endif
 
@@ -383,7 +416,13 @@ class BSpline {
      * Existing coefficients are kept if control points have been released.
      */
     void generate_polynomial_form() {
-        if (control_points_.size() == 0) { return; }
+        if (control_points_.size() == 0 || has_polynomial()) { return; }
+        for (const auto& knots : knots_) {
+            if (knots.empty()) {
+                throw std::logic_error(
+                    "Load knots before generating polynomials");
+            }
+        }
         poly_coefs_ = calc_spline_poly_coef(control_points_);
     }
 
@@ -401,9 +440,7 @@ class BSpline {
                 "Generate polynomial coefficients before releasing control "
                 "points");
         }
-        // Reuse the allocator so move assignment releases the old allocation.
-        control_points_ =
-            control_point_type(size_type{}, control_points_.get_allocator());
+        control_points_.clear();
     }
 
     // Multiplying every control point scales the spline and all of its
@@ -494,23 +531,18 @@ class BSpline {
     PrecalculatedEvaluator pre_calc_coef_helper(
         DimArray<std::tuple<knot_type, size_type, size_type>>
             coord_derivative_hint) const {
-        auto layout_dim = control_points_.dimension();
+        // Knot extents retain the compact control shape in geometry-only and
+        // polynomial-only splines, including either periodic padding
+        // convention.
+        for (const auto& knots : knots_) {
+            if (knots.empty()) { return PrecalculatedEvaluator{}; }
+        }
 #ifdef INTP_CELL_LAYOUT
-        // Raw periodic splines and interpolation templates use different knot
-        // padding. Infer the layout only while control points are absent.
-        if (control_points_.size() == 0) {
-            layout_dim = calculate_cell_dim_from_knots();
-        }
+        return pre_calc_coef_(coord_derivative_hint,
+                              cell_dimension(knot_extents_));
 #else
-        // Polynomial cells retain the original row shape after release.
-        if (control_points_.size() == 0 && has_polynomial()) {
-            for (size_type d = 0; d < dim; ++d) {
-                layout_dim.dim_size(d) =
-                    poly_coefs_.dim_size(d) + (periodicity(d) ? 0 : order);
-            }
-        }
+        return pre_calc_coef_(coord_derivative_hint, knot_extents_);
 #endif
-        return pre_calc_coef_(coord_derivative_hint, layout_dim);
     }
 
    private:
@@ -624,6 +656,7 @@ class BSpline {
     INTP_ALWAYS_INLINE val_type operator()(
         DimArray<std::pair<knot_type, size_type>> coord_with_hints) const {
         using Indices = util::make_index_sequence<dim>;
+        require_values();
         // get knot point iter, it will modifies coordinate value into
         // interpolation range of periodic dimension.
         const auto knot_iters = get_knot_iters(Indices{}, coord_with_hints);
@@ -664,6 +697,7 @@ class BSpline {
      */
     val_type derivative_at(DimArray<std::tuple<knot_type, size_type, size_type>>
                                coord_deriOrder_hint_tuple) const {
+        require_values();
         // get spline order
         DimArray<size_type> spline_order;
         for (size_type d = 0; d < dim; ++d) {
@@ -844,27 +878,80 @@ class BSpline {
                                   spline_order[indices])...};
     }
 
+    // The number of compact controls implied by each loaded knot vector.
+    // Zero marks a missing axis during incremental construction.
+    MeshDimension<dim> knot_extents_{size_type{}};
+
+    void require_values() const {
+        if (control_points_.size() == 0 && !has_polynomial()) {
+            throw std::logic_error("B-spline evaluation requires coefficients");
+        }
+    }
+
+    size_type control_extent(size_type d) const {
 #ifdef INTP_CELL_LAYOUT
-    MeshDimension<dim + 1> calculate_cell_dim_from_knots() const {
+        return control_points_.dim_size(d) + (d == dim - 1 ? 0 : order) -
+               (periodicity(d) ? order : 0);
+#else
+        return control_points_.dim_size(d);
+#endif
+    }
+
+    void check_knot_count(size_type d,
+                          size_type knots,
+                          size_type controls) const {
+        const auto padding = periodicity(d) ? 2 * order + 1 : order + 1;
+        if (knots < padding || knots - padding < controls ||
+            knots - padding - controls >
+                (periodicity(d) && order % 2 == 0 ? 1u : 0u)) {
+            throw std::invalid_argument(
+                "Incompatible B-spline knots and controls");
+        }
+    }
+
+    MeshDimension<dim> checked_control_shape(
+        const ControlPointContainer& controls) const {
+        if (controls.size() == 0) { return MeshDimension<dim>(size_type{}); }
+        for (size_type d = 0; d < dim; ++d) {
+            auto count = controls.dim_size(d);
+            if (count == 0 || (!periodicity(d) && count <= order)) {
+                throw std::invalid_argument("Too few B-spline control points");
+            }
+            if (!knots_[d].empty()) {
+                check_knot_count(d, knots_[d].size(), count);
+            }
+        }
+        return controls.dimension();
+    }
+
+    void set_knot_extent(size_type d, size_type count) {
+        knot_extents_.dim_size(d) = count;
+        const auto last = count + (periodicity(d) ? order : 0);
+        range_[d] = {knots_[d][order], knots_[d][last]};
+    }
+
+    void update_knot_extents(const MeshDimension<dim>& shape) {
+        if (control_points_.size() == 0) { return; }
+        for (size_type d = 0; d < dim; ++d) {
+            if (!knots_[d].empty()) { set_knot_extent(d, shape.dim_size(d)); }
+        }
+    }
+
+#ifdef INTP_CELL_LAYOUT
+    MeshDimension<dim + 1> cell_dimension(
+        const MeshDimension<dim>& shape) const {
         MeshDimension<dim + 1> cell_dim(util::pow(order + 1, dim - 1));
         for (size_type d = 0; d < dim; ++d) {
-            cell_dim.dim_size(d) =
-                knots_[d].size() -
-                (order + (periodicity(d) && order % 2 == 0 ? 2 : 1)) -
-                (d == dim - 1 ? 0 : order);
+            cell_dim.dim_size(d) = shape.dim_size(d) +
+                                   (periodicity(d) ? order : 0) -
+                                   (d == dim - 1 ? 0 : order);
         }
         return cell_dim;
     }
 
     ControlPointCellContainer generate_cell_layout(
         const ControlPointContainer& ctrl_pts) const {
-        MeshDimension<dim + 1> cell_container_dim(
-            util::pow(order + 1, dim - 1));
-        for (size_type d = 0; d < dim; ++d) {
-            cell_container_dim.dim_size(d) = ctrl_pts.dim_size(d) -
-                                             (d == dim - 1 ? 0 : order) +
-                                             (periodicity(d) ? order : 0);
-        }
+        const auto cell_container_dim = cell_dimension(ctrl_pts.dimension());
 
         // Size of the last two dimension of control point cell container. The
         // (dim-1)th dimention of cell container has the same length (order
