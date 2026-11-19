@@ -14,6 +14,8 @@
 
 #if __cplusplus >= 201703L
 #include <variant>
+#else
+#include <memory>
 #endif
 
 namespace intp {
@@ -63,16 +65,15 @@ class InterpolationFunctionTemplate {
           mesh_dimension_(interp_mesh_dimension),
           base_(periodicity, input_coords_, mesh_dimension_, x_ranges...),
           solvers_{} {
-        // active union member accordingly
-        for (size_type i = 0; i < dim; ++i) {
 #if __cplusplus >= 201703L
+        for (size_type i = 0; i < dim; ++i) {
             if (periodicity[i]) {
                 solvers_[i].template emplace<extended_solver_type>();
             } else {
                 solvers_[i].template emplace<base_solver_type>();
             }
-#endif
         }
+#endif
         build_solver_();
     }
 
@@ -134,10 +135,7 @@ class InterpolationFunctionTemplate {
     template <typename MeshOrIterPair>
     void interpolate(function_type& interp,
                      MeshOrIterPair&& mesh_or_iter_pair) const& {
-        interp = base_;
-        interp.spline_.load_ctrlPts(
-            solve_for_control_points_(Mesh<val_type, dim>{
-                std::forward<MeshOrIterPair>(mesh_or_iter_pair)}));
+        interp = interpolate(std::forward<MeshOrIterPair>(mesh_or_iter_pair));
     }
 
     // pre calculate base spline values that can be reused in evaluating the
@@ -170,6 +168,7 @@ class InterpolationFunctionTemplate {
 #endif
     derivative_eval_proxy(DimArray<coord_type> coord,
                           DimArray<size_type> derivatives) const {
+        require_geometry_();
 #ifdef INTP_CELL_LAYOUT
         return base_.derivative_eval_proxy(coord, derivatives);
 #else
@@ -204,61 +203,11 @@ class InterpolationFunctionTemplate {
 #if __cplusplus >= 201703L
     using EitherSolver = std::variant<base_solver_type, extended_solver_type>;
 #else
-    // A union-like class storing BandLU solver for Either band matrix or
-    // extended band matrix
+    // Factors never change after geometry construction. Copies can share the
+    // active system without managing a tagged union by hand in C++11.
     struct EitherSolver {
-        // set default active union member, or g++ compiled code will throw
-        // err
-        EitherSolver() {}
-        // Active union member and tag it.
-        EitherSolver(bool is_periodic)
-            : is_active_(true), is_periodic_(is_periodic) {
-            if (is_periodic_) {
-                new (&solver_periodic) extended_solver_type;
-            } else {
-                new (&solver_aperiodic) base_solver_type;
-            }
-        }
-        EitherSolver& operator=(bool is_periodic) {
-            if (is_active_) {
-                throw std::runtime_error("Can not switch solver type.");
-            }
-
-            is_active_ = true;
-            is_periodic_ = is_periodic;
-            if (is_periodic_) {
-                new (&solver_periodic) extended_solver_type;
-            } else {
-                new (&solver_aperiodic) base_solver_type;
-            }
-
-            return *this;
-        }
-
-        // Copy constructor is required by aggregate initialization, but never
-        // invoked in this code since the content of this union is never
-        // switched.
-        EitherSolver(const EitherSolver&) {}
-        // Destructor needed and it invokes either member's destructor according
-        // to the tag "is_periodic";
-        ~EitherSolver() {
-            if (is_active_) {
-                if (is_periodic_) {
-                    solver_periodic.~extended_solver_type();
-                } else {
-                    solver_aperiodic.~base_solver_type();
-                }
-            }
-        }
-
-        union {
-            base_solver_type solver_aperiodic;
-            extended_solver_type solver_periodic;
-        };
-
-        bool is_active_ = false;
-        // tag for union member
-        bool is_periodic_ = false;
+        std::shared_ptr<const base_solver_type> aperiodic;
+        std::shared_ptr<const extended_solver_type> periodic;
     };
 #endif
 
@@ -438,11 +387,11 @@ class InterpolationFunctionTemplate {
                 },
                 solvers_[d]);
 #else
-            solvers_[d] = periodic;
             if (periodic) {
-                solvers_[d].solver_periodic.compute(std::move(coef_mat));
+                solvers_[d].periodic =
+                    std::make_shared<extended_solver_type>(std::move(coef_mat));
             } else {
-                solvers_[d].solver_aperiodic.compute(
+                solvers_[d].aperiodic = std::make_shared<base_solver_type>(
                     static_cast<typename base_solver_type::matrix_type&&>(
                         coef_mat));
             }
@@ -450,8 +399,25 @@ class InterpolationFunctionTemplate {
         }
     }
 
+    void require_geometry_() const {
+        if (base_.spline().knots_num(0) == 0) {
+            throw std::logic_error("Interpolation geometry has been moved");
+        }
+    }
+
     ctrl_pt_type solve_for_control_points_(
         const Mesh<val_type, dim>& f_mesh) const {
+        require_geometry_();
+        for (size_type d = 0; d < dim; ++d) {
+            auto expected = mesh_dimension_.dim_size(d);
+#ifndef INTP_PERIODIC_NO_DUMMY_POINT
+            if (base_.periodicity(d)) { ++expected; }
+#endif
+            if (f_mesh.dim_size(d) != expected) {
+                throw std::invalid_argument(
+                    "Input mesh dimensions differ from interpolation geometry");
+            }
+        }
         ctrl_pt_type weights{mesh_dimension_};
 #ifdef INTP_PERIODIC_NO_DUMMY_POINT
         for (auto it = f_mesh.begin(); it != f_mesh.end(); ++it) {
@@ -530,13 +496,16 @@ class InterpolationFunctionTemplate {
                         new_weight.begin(0, array_right_shift(ind_arr));
 #if __cplusplus >= 201703L
                     std::visit(
-                        [&](auto& solver) { solver.solve(old_iter_begin); },
+                        [&](auto& solver) {
+                            solver.solve_in_place(old_iter_begin);
+                        },
                         solver_wrapper);
 #else
                     if (base_.periodicity(dim - 1 - d)) {
-                        solver_wrapper.solver_periodic.solve(old_iter_begin);
+                        solver_wrapper.periodic->solve_in_place(old_iter_begin);
                     } else {
-                        solver_wrapper.solver_aperiodic.solve(old_iter_begin);
+                        solver_wrapper.aperiodic->solve_in_place(
+                            old_iter_begin);
                     }
 #endif
                     if CPP17_CONSTEXPR_ (dim > 1) {
@@ -580,11 +549,16 @@ class InterpolationFunctionTemplate1D
     InterpolationFunctionTemplate1D(typename base::size_type f_length,
                                     bool periodicity = false)
         : InterpolationFunctionTemplate1D(
-              std::make_pair(
-                  typename base::coord_type{},
-                  static_cast<typename base::coord_type>(f_length - 1)),
+              std::make_pair(typename base::coord_type{},
+                             static_cast<typename base::coord_type>(f_length) -
+#ifdef INTP_PERIODIC_NO_DUMMY_POINT
+                                 (periodicity ? 0 : 1)),
+#else
+                                 1),
+#endif
               f_length,
-              periodicity) {}
+              periodicity) {
+    }
 
     template <typename C1, typename C2>
     InterpolationFunctionTemplate1D(std::pair<C1, C2> x_range,

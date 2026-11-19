@@ -229,6 +229,59 @@ double cubic(double x, std::size_t derivative) {
     }
 }
 
+void check_geometry_lifecycle(Assertion& assertion) {
+    using Geometry = intp::InterpolationFunctionTemplate<double, 1, 3>;
+    const auto range = std::make_pair(0., 4.);
+    const std::vector<double> values{0., 1., 4., 9., 16.};
+    const std::vector<double> periodic_values{1., 0., -1., 0.
+#ifndef INTP_PERIODIC_NO_DUMMY_POINT
+                                              ,
+                                              1.
+#endif
+    };
+    const auto periodic_range = intp::util::get_range(periodic_values);
+    const intp::InterpolationFunction1D<3> direct(periodic_range, true);
+    const intp::InterpolationFunctionTemplate1D<3> inferred(
+        periodic_values.size(), true);
+    const auto inferred_field = inferred.interpolate(periodic_range);
+    assertion(inferred_field.range(0) == direct.range(0) &&
+                  std::abs(inferred_field(1.5) - direct(1.5)) < 1e-12,
+              "Both 1D constructors infer the same period");
+    const Geometry original(values.size(), range);
+    Geometry copy(original);
+    auto result = copy.interpolate(intp::util::get_range(values));
+    assertion(std::abs(result(1.5) - 2.25) < 1e-12);
+    const Geometry periodic(true, periodic_values.size(), range);
+    copy = periodic;
+    Geometry moved(std::move(copy));
+    auto repeated = moved.interpolate(intp::util::get_range(periodic_values));
+    assertion(std::abs(repeated(6.) + 1.) < 1e-12);
+    copy = std::move(moved);
+    copy.interpolate(result, intp::util::get_range(periodic_values));
+    result.generate_polynomial_form();
+    result.release_control_points();
+    bool rejected = false;
+    try {
+        copy.interpolate(result, std::make_pair(periodic_values.begin(),
+                                                periodic_values.end() - 1));
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assertion(rejected && result.spline().has_polynomial() &&
+                  std::abs(result(6.) + 1.) < 1e-12,
+              "A failed replacement preserves the existing field");
+
+    const auto final =
+        std::move(copy).interpolate(intp::util::get_range(periodic_values));
+    assertion(std::abs(final(6.) + 1.) < 1e-12);
+    rejected = false;
+    try {
+        copy.interpolate(intp::util::get_range(periodic_values));
+    } catch (const std::logic_error&) { rejected = true; }
+    assertion(rejected, "Rvalue interpolation consumes the geometry");
+    copy = original;
+    copy.interpolate(result, intp::util::get_range(values));
+    assertion(std::abs(result(1.5) - 2.25) < 1e-12);
+}
+
 void check_interpolation(bool uniform, Assertion& assertion) {
     std::vector<double> coords{0., .125, .25, .5, .75, .875, 1.};
     std::vector<double> values(coords.size());
@@ -357,6 +410,7 @@ void check_complex_derivatives(Assertion& assertion) {
 
 int main() {
     Assertion assertion;
+    check_geometry_lifecycle(assertion);
     check_interpolation(false, assertion);
     check_interpolation(true, assertion);
     check_complex_derivatives(assertion);
