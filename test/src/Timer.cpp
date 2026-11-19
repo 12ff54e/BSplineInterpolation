@@ -6,35 +6,45 @@
 using namespace std::chrono;
 
 void Timer::start(std::string func_name) {
-    current_func_name = func_name;
-    auto emplace_reuslt = time_consuming.emplace(
-        func_name, std::make_pair(high_resolution_clock::duration::zero(),
-                                  high_resolution_clock::now()));
-    if (emplace_reuslt.second) {
-        entries.push_back(func_name);
-    } else {
-        emplace_reuslt.first->second.second = high_resolution_clock::now();
+    const auto added = time_consuming.emplace(func_name, Interval{});
+    if (added.second) {
+        try {
+            entries.push_back(std::move(func_name));
+        } catch (...) {
+            time_consuming.erase(added.first);
+            throw;
+        }
+    }
+    current = &added.first->second;
+    if (!current->running) {
+        current->started = steady_clock::now();
+        current->running = true;
     }
 }
 
 void Timer::pause_and_start(std::string func_name) {
     pause();
-    start(func_name);
+    start(std::move(func_name));
 }
 
 void Timer::pause() {
-    auto end_time = high_resolution_clock::now();
-    auto elapsed_time = end_time - time_consuming.at(current_func_name).second;
-    time_consuming.at(current_func_name).first += elapsed_time;
+    if (current) { pause(*current); }
 }
 
 void Timer::pause(std::string func_name) {
-    auto end_time = high_resolution_clock::now();
-    auto elapsed_time = end_time - time_consuming.at(func_name).second;
-    time_consuming.at(func_name).first += elapsed_time;
+    pause(time_consuming.at(func_name));
+}
+
+void Timer::pause(Interval& interval) {
+    if (interval.running) {
+        interval.elapsed += steady_clock::now() - interval.started;
+        interval.running = false;
+    }
+    if (current == &interval) { current = nullptr; }
 }
 
 void Timer::reset() {
+    current = nullptr;
     entries.clear();
     time_consuming.clear();
 }
@@ -54,7 +64,7 @@ void Timer::print() const {
     for (std::size_t i = 0; i < max_length; ++i) { std::cout << "-"; }
     std::cout << "--+-------------+\n";
     for (const auto& name : entries) {
-        auto& time_used = time_consuming.at(name).first;
+        auto& time_used = time_consuming.at(name).elapsed;
         std::cout << std::left << "| "
                   << std::setw(static_cast<int>(max_length)) << name << " | "
                   << std::right << std::setw(9)
@@ -76,5 +86,6 @@ high_resolution_clock::duration Timer::get_duration(
     auto iter = time_consuming.find(func_name);
     return iter == time_consuming.cend()
                ? high_resolution_clock::duration::zero()
-               : iter->second.first;
+               : duration_cast<high_resolution_clock::duration>(
+                     iter->second.elapsed);
 }
