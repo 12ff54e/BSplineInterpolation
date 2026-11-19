@@ -2,6 +2,18 @@
 #include "Assertion.hpp"
 
 #include <iterator>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+struct ThrowOnDefault {
+    static bool fail;
+    ThrowOnDefault() {
+        if (fail) { throw std::runtime_error("element construction"); }
+    }
+};
+bool ThrowOnDefault::fail = false;
+}  // namespace
 
 int main() {
     using namespace std;
@@ -99,6 +111,38 @@ int main() {
     Mesh<int, 4> mesh_4d(5);
     assertion(mesh_4d.size() == util::pow(5u, 4u),
               "Equal length on each dimension mesh size wrong.");
+
+    MeshDimension<2> default_dimensions;
+    assertion(default_dimensions.size() == 0);
+
+    Mesh<ThrowOnDefault, 2> reusable(2, 3);
+    ThrowOnDefault::fail = true;
+    bool element_failure = false;
+    try {
+        reusable.resize({3, 4});
+    } catch (const std::runtime_error&) { element_failure = true; }
+    assertion(element_failure && reusable.size() == 6 &&
+                  reusable.dim_size(0) == 2 && reusable.dim_size(1) == 3,
+              "Failed resize must keep the old shape and data");
+    bool overflow = false;
+    try {
+        reusable.resize({std::numeric_limits<size_t>::max() / 2 + 1, 2});
+    } catch (const std::length_error&) { overflow = true; }
+    assertion(overflow && reusable.size() == 6 && reusable.dim_size(0) == 2,
+              "Wrapped extent products must be rejected before resizing");
+    auto moved = std::move(reusable);
+    assertion(moved.size() == 6 && moved.dim_size(1) == 3 &&
+                  reusable.size() == 0 && reusable.dimension().size() == 0,
+              "The moved-from mesh must report its actual empty shape");
+    reusable = std::move(moved);
+    assertion(reusable.size() == 6 && moved.size() == 0 &&
+              moved.dimension().size() == 0);
+    reusable.clear();
+    assertion(reusable.size() == 0 && reusable.dimension().size() == 0,
+              "Clearing a mesh must not construct a value");
+    ThrowOnDefault::fail = false;
+    reusable.resize({1, 4});
+    assertion(reusable.size() == 4);
 
     return assertion.status();
 }

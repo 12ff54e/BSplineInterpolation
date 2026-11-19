@@ -1,7 +1,10 @@
 #ifndef INTP_MESH
 #define INTP_MESH
 
+#include <algorithm>
 #include <array>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include "util.hpp"
@@ -16,7 +19,7 @@ class MeshDimension {
     using index_type = std::array<size_type, dim>;
 
    private:
-    index_type dim_size_;
+    index_type dim_size_{};
 
    public:
     MeshDimension() = default;
@@ -35,7 +38,16 @@ class MeshDimension {
 
     size_type size() const {
         size_type s = 1;
-        for (auto&& d : dim_size_) { s *= d; }
+        for (auto d : dim_size_) {
+            if (d && s > std::numeric_limits<size_type>::max() / d) {
+                if (std::find(dim_size_.begin(), dim_size_.end(), 0) !=
+                    dim_size_.end()) {
+                    return 0;
+                }
+                throw std::length_error("Mesh extent product overflows");
+            }
+            s *= d;
+        }
         return s;
     }
 
@@ -245,11 +257,33 @@ class Mesh {
 
     MeshDimension<dim> dimension_;
 
+    void reset_shape_and_values() noexcept {
+        storage_.clear();
+        dimension_ = MeshDimension<dim>{};
+    }
+
+    template <typename Other>
+    void assign_from(Other&& other) {
+        // Preserve std::vector's copy/move allocator propagation rules.
+        try {
+            storage_ = std::forward<Other>(other).storage_;
+        } catch (...) {
+            // A propagating copy assignment can discard the old allocation
+            // before the new allocator throws.
+            if (storage_.size() != dimension_.size()) {
+                reset_shape_and_values();
+            }
+            throw;
+        }
+        dimension_ = other.dimension_;
+    }
+
    public:
     explicit Mesh(const MeshDimension<dim>& mesh_dimension,
                   const allocator_type& alloc = allocator_type())
         : storage_(alloc), dimension_(mesh_dimension) {
-        storage_.resize(dimension_.size(), val_type{});
+        const auto count = dimension_.size();
+        if (count) { storage_.resize(count, val_type{}); }
     }
 
     explicit Mesh(size_type n, const allocator_type& alloc = allocator_type())
@@ -272,6 +306,28 @@ class Mesh {
                   const allocator_type& alloc = allocator_type())
         : storage_(range.first, range.second, alloc),
           dimension_{static_cast<size_type>(storage_.size())} {}
+
+    Mesh(const Mesh&) = default;
+
+    Mesh& operator=(const Mesh& other) {
+        if (this != &other) { assign_from(other); }
+        return *this;
+    }
+
+    Mesh(Mesh&& other) noexcept(
+        std::is_nothrow_move_constructible<container_type>::value)
+        : storage_(std::move(other.storage_)), dimension_(other.dimension_) {
+        other.reset_shape_and_values();
+    }
+
+    Mesh& operator=(Mesh&& other) noexcept(
+        std::is_nothrow_move_assignable<container_type>::value) {
+        if (this != &other) {
+            assign_from(std::move(other));
+            other.reset_shape_and_values();
+        }
+        return *this;
+    }
 
     // convert constructor from mesh using different allocator
     template <typename Allocator>
@@ -300,8 +356,15 @@ class Mesh {
     // modifiers
 
     void resize(index_type sizes) {
-        dimension_.resize(sizes);
-        storage_.resize(dimension_.size());
+        const MeshDimension<dim> new_dimension(sizes);
+        storage_.resize(new_dimension.size());
+        dimension_ = new_dimension;
+    }
+
+    // Release storage immediately, retaining the allocator for the next load.
+    void clear() {
+        container_type(storage_.get_allocator()).swap(storage_);
+        dimension_ = MeshDimension<dim>{};
     }
 
     // element access
