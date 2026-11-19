@@ -244,8 +244,9 @@ Custom backends control the actual partitioning and execution.
 
 Without `INTP_CUSTOM_PARALLEL_BACKEND`, `parallel_for` uses those hints,
 `DedicatedThreadPool<void>::get_instance(8)`, and blocking `future.get()`
-waits. It computes the first chunk on the caller and submits the rest. This
-default backend remains unsuitable for nested waits on its own workers.
+waits. It computes the first chunk on the caller and submits the rest. A
+worker already in that pool runs a nested `parallel_for` inline. Shutdown
+drains accepted tasks before joining the workers.
 Defining only `INTP_CUSTOM_PARALLEL_BACKEND` does not enable parallel execution.
 
 ### Custom buffer allocator
