@@ -3,6 +3,7 @@
 #include <bsintp/cuda/Batch.cuh>
 #include <bsintp/cuda/DeviceSpline.cuh>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -406,6 +407,41 @@ void check_raw_periodic() {
     }
 }
 
+void check_irregular_span_lookup() {
+    using Spline = intp::BSpline<double, 1, 0>;
+    const double limit = std::numeric_limits<double>::max();
+    std::vector<double> knots{-4., -3.};
+    for (int i = 0; i < 32; ++i) { knots.push_back(i / 2); }
+    knots.push_back(500.);
+    knots.push_back(1000.);
+    for (bool wide : {false, true}) {
+        if (wide) {
+            knots[0] = -limit;
+            knots[1] = -.9 * limit;
+            knots[knots.size() - 2] = .9 * limit;
+            knots.back() = limit;
+        }
+        Spline::ControlPointContainer controls(knots.size() - 1);
+        for (std::size_t i = 0; i < controls.size(); ++i) { controls(i) = i; }
+        Spline spline(std::move(controls), intp::util::get_range(knots));
+        DeviceSpline<double, 1, 0> owner(spline);
+        std::vector<Query<double, 1>> queries;
+        for (const double knot : knots) {
+            for (double x : {std::nextafter(knot, -limit), knot,
+                             std::nextafter(knot, limit)}) {
+                queries.push_back({{x}, {0}});
+            }
+        }
+        const auto results = Batch<double, 1>(queries).run(owner.view());
+        for (std::size_t i = 0; i < queries.size(); ++i) {
+            const auto end = std::upper_bound(
+                knots.begin() + 1, knots.end() - 1, queries[i].coordinates[0]);
+            near(results[i].value, end - knots.begin() - 1, 0.,
+                 "right-hand span on irregular and repeated knots");
+        }
+    }
+}
+
 void check_wide_linear_basis() {
     using Spline = intp::BSpline<double, 1, 1>;
     const double b = std::numeric_limits<double>::max();
@@ -534,6 +570,7 @@ int main() {
         check_raw_periodic<0>();
         check_raw_periodic<2>();
         check_float_periodic_seam();
+        check_irregular_span_lookup();
         check_wide_linear_basis();
         check_vector_4d();
 #endif

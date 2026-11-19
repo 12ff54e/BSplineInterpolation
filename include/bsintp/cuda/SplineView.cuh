@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
 
 namespace intp {
 namespace cuda {
@@ -32,6 +33,26 @@ INTP_DETAIL_HOST_DEVICE std::size_t find_span(const AxisView<U>& axis, U x) {
     // the nearest end span. Control counts exclude any periodic padding.
     std::size_t lo = O + 1;
     std::size_t hi = axis.control_count + (axis.periodic ? O : 0);
+    // The first and last interior knots also bracket the uniform part of
+    // clamped interpolation grids. For larger axes an interpolation estimate
+    // can replace several dependent knot loads. Always verify the actual
+    // half-open interval, including when knots repeat or spacing varies.
+    const auto interior = hi - lo;
+    if (std::is_floating_point<U>::value && interior >= 16) {
+        const U first = axis.knots[lo], last = axis.knots[hi - 1];
+        if (x < first) { return lo - 1; }
+        if (x >= last) { return hi - 1; }
+        const U intervals = static_cast<U>(interior - 1);
+        const U estimate = ((x - first) / (last - first)) * intervals;
+        // An exceptionally wide span or rounded upper endpoint can make the
+        // estimate unusable. Check its range before converting to size_t.
+        if (estimate >= U{} && estimate < intervals) {
+            const auto hint = lo + static_cast<std::size_t>(estimate);
+            if (axis.knots[hint] <= x && x < axis.knots[hint + 1]) {
+                return hint;
+            }
+        }
+    }
     while (lo < hi) {
         const auto mid = lo + (hi - lo) / 2;
         if (x < axis.knots[mid]) {
