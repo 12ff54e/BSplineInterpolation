@@ -183,6 +183,56 @@ void check_layout(Assertion& assertion) {
     }
 }
 
+struct ThrowingValue {
+    double value{};
+    static int products_left;
+    ThrowingValue& operator+=(ThrowingValue rhs) {
+        value += rhs.value;
+        return *this;
+    }
+    ThrowingValue& operator*=(double k) {
+        value *= k;
+        return *this;
+    }
+    friend ThrowingValue operator+(ThrowingValue a, ThrowingValue b) {
+        return a += b;
+    }
+    friend ThrowingValue operator*(ThrowingValue a, double k) { return a *= k; }
+    friend ThrowingValue operator*(double k, ThrowingValue a) {
+        if (products_left == 0) { throw std::runtime_error("scale failed"); }
+        if (products_left > 0) { --products_left; }
+        return a *= k;
+    }
+};
+int ThrowingValue::products_left = -1;
+
+void check_scale_failure(Assertion& assertion) {
+    using S = intp::BSpline<ThrowingValue, 1, 1>;
+    S::ControlPointContainer c(2);
+    c(0).value = 2.;
+    c(1).value = 6.;
+    std::vector<double> knots{0., 0., 1., 1.};
+    S spline(c, intp::util::get_range(knots));
+    spline.generate_polynomial_form();
+    auto proxy = spline.pre_calc_coef({{{.5, 1}}});
+    for (int fail_after : {1, 3}) {
+        ThrowingValue::products_left = fail_after;
+        bool failed = false;
+        try {
+            spline.scale_control_points(2.);
+        } catch (const std::runtime_error&) { failed = true; }
+        ThrowingValue::products_left = -1;
+        assertion(
+            failed && spline(S::DimArray<double>{{.5}}).value == 4. &&
+                proxy(spline).value == 4.,
+            "Failed scaling must preserve both coefficient representations");
+    }
+    spline.scale_control_points(2.);
+    assertion(spline(S::DimArray<double>{{.5}}).value == 8. &&
+                  proxy(spline).value == 8.,
+              "Successful scaling must publish both representations");
+}
+
 void check_staged_geometry(Assertion& assertion) {
     using S = intp::BSpline<double, 1, 2>;
     S::ControlPointContainer controls(4);
@@ -342,5 +392,6 @@ int main() {
     check_layout<3, 5>(assertion);
     check_updates(assertion);
     check_staged_geometry(assertion);
+    check_scale_failure(assertion);
     return assertion.status();
 }
