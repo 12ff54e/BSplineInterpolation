@@ -425,7 +425,10 @@ void check_float_periodic_seam() {
     const auto results = batch.run(owner.view());
     for (std::size_t i = 0; i < results.size(); ++i) {
         check_status(results[i], Status::success);
-        const float expected = i < 2 ? 5.f : 2.f;
+        // The +1 shift equals 1.75f, one representable float below upper:
+        // this is an interior query in the final cell. The +3 shift reduces
+        // from outside the range to the lower bound.
+        const float expected = i < 2 || i == 3 ? 5.f : 2.f;
         near(results[i].value, expected, 0.,
              "negative whole-period float seam");
         near(spline(S::DimArray<double>{{queries[i].coordinates[0]}}), expected,

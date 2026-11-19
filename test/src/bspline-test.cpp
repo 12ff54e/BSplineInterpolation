@@ -16,6 +16,30 @@ using AlignedMesh = typename intp::BSpline<double, D, 3>::ControlPointContainer;
 
 namespace {
 
+void check_in_range_periodic_coordinates(Assertion& assertion) {
+    using Spline = intp::BSpline<float, 1, 0, float>;
+    Spline::ControlPointContainer controls(3);
+    controls(0) = 2.f;
+    controls(1) = 5.f;
+    controls(2) = 8.f;
+    const std::array<float, 4> knots{{-5e7f, .005f, .015f, 5e7f}};
+    Spline spline({{true}}, controls, intp::util::get_range(knots));
+    const std::array<float, 3> samples{{0.f, .01f, .02f}};
+    for (const bool polynomial : {false, true}) {
+        if (polynomial) { spline.generate_polynomial_form(); }
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            auto x = samples[i];
+            const auto cell = spline.get_knot_iter(0, x, 0);
+            assertion(x == samples[i] && cell == spline.knots_begin(0) + i,
+                      "A canonical periodic coordinate must retain its exact "
+                      "value and cell");
+            assertion(
+                spline({{{samples[i], 0}}}) == controls(i),
+                "Degree-zero sample nodes must select their own controls");
+        }
+    }
+}
+
 void check_extreme_periodic_coordinates(Assertion& assertion) {
     using Spline = intp::BSpline<double, 1, 0>;
     Spline::ControlPointContainer controls(2);
@@ -253,6 +277,7 @@ int main() {
     Assertion assertion;
     constexpr double tol = 1e-14;
 
+    check_in_range_periodic_coordinates(assertion);
     check_extreme_periodic_coordinates(assertion);
     check_bspline_orders<float>(assertion, std::make_index_sequence<6>{});
     check_bspline_orders<double>(assertion, std::make_index_sequence<6>{});

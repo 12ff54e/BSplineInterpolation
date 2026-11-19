@@ -16,6 +16,10 @@ namespace detail {
 // Wrap a finite coordinate into a periodic axis with finite positive width.
 template <typename U>
 INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
+    // Coordinates in [lower, upper) are already canonical. Subtracting and
+    // re-adding a distant lower bound can round an interior query across a
+    // knot.
+    if (x >= lower && x < upper) { return x; }
     const U period = upper - lower;
     U delta = x - lower;
     if (!std::isfinite(delta)) {
