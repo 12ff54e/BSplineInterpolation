@@ -132,12 +132,43 @@ class BSpline {
     base_spline_value_helper(Iter seg_idx_iter,
                              knot_type x,
                              size_type spline_order) {
-        BaseSpline base_spline{};
-        detail::basis_weights<order>(seg_idx_iter, x, spline_order,
-                                     &base_spline[0]);
-        return base_spline;
+        using Contiguous = std::integral_constant<
+            bool,
+            std::is_pointer<Iter>::value ||
+                std::is_same<Iter, knot_const_iterator>::value ||
+                std::is_same<Iter, typename KnotContainer::iterator>::value>;
+        return local_basis(seg_idx_iter, x, spline_order, Contiguous{});
     }
 
+   private:
+    template <typename Iter>
+    static CPP14_CONSTEXPR_ BaseSpline local_basis(Iter span,
+                                                   knot_type x,
+                                                   size_type spline_order,
+                                                   std::true_type) {
+        BaseSpline weights{};
+        detail::basis_weights<order>(&*span, x, spline_order, &weights[0]);
+        return weights;
+    }
+
+    // Retain the public helper's random-access iterator contract. Only a
+    // noncontiguous caller needs to gather the knot window on the host.
+    template <typename Iter>
+    static CPP14_CONSTEXPR_ BaseSpline local_basis(Iter span,
+                                                   knot_type x,
+                                                   size_type spline_order,
+                                                   std::false_type) {
+        using Knot = typename std::iterator_traits<Iter>::value_type;
+        Knot window[2 * order + 2]{};
+        // The two outer sentinel positions are never read by the recurrence.
+        for (size_type i = 1; i <= 2 * order; ++i) {
+            window[i] =
+                span[static_cast<diff_type>(i) - static_cast<diff_type>(order)];
+        }
+        return local_basis(window + order, x, spline_order, std::true_type{});
+    }
+
+   public:
     static CPP17_CONSTEXPR_ base_poly_mat_type calc_uniform_poly_coef() {
         std::array<knot_type, 2 * order + 2> uniform_knots{};
         for (size_type i = 0; i < uniform_knots.size(); ++i) {
