@@ -8,11 +8,12 @@ the main include is `<bsintp/Interpolation.hpp>`. Library types and functions
 live in namespace `intp`. The standalone C++11 logger is `include/qzlog.hpp`,
 in namespace `qzlog`; its usage and contracts are in `docs/qzlog.md`.
 
-Construction runs on the CPU. The optional CUDA C++17 backend uploads compact
-controls and knots and evaluates values and mixed derivatives in caller
-kernels. The CUDA target is enabled with `BSPLINE_ENABLE_CUDA`. Keep the CPU
-C++11 interface and generic value, coordinate, dimension, and order parameters
-intact. GPU construction and polynomial evaluation are later porting work.
+The optional CUDA C++17 backend builds and factors axis geometry, solves
+batched fields into compact controls, generates and uploads polynomial
+coefficients, and evaluates values and mixed derivatives. Enable it with
+`BSPLINE_ENABLE_CUDA`. Preserve the CPU C++11 interface and the generic
+value, coordinate, dimension, and order parameters. The public GPU entry
+points and stream contracts are in [docs/cuda.md](docs/cuda.md).
 
 ## Build and test
 
@@ -85,7 +86,10 @@ the current test-directory condition does not check `BUILD_TESTING`.
 | `BSpline.hpp` | Control-point storage, knot lookup, basis evaluation, derivatives, optional cell layout, and polynomial coefficients. |
 | `detail/Basis.hpp` | Shared CPU and CUDA basis and derivative recurrence. |
 | `cuda/SplineView.cuh` and `cuda/Batch.cuh` | Borrowed compact-control view for caller kernels and stream-based launch helpers for batches. |
-| `cuda/DeviceSpline.cuh` | Move-only owner for synchronous upload and replacement of device snapshots. |
+| `cuda/DeviceSpline.cuh`, `cuda/AsyncUpload.cuh` | Compact snapshots and event-ordered uploads. |
+| `cuda/DeviceGeometry.cuh`, `cuda/GeometryView.cuh` | CPU factor import and device knot generation, assembly and factorization. |
+| `cuda/Construction.cuh` | Field batches and reusable compact control buffers. |
+| `cuda/Polynomial.cuh` | Polynomial upload from either CPU layout, device coefficient generation and evaluation. |
 | `InterpolationTemplate.hpp` | Reusable geometry and factored systems; solves new value meshes for control points. |
 | `Interpolation.hpp` | User-facing interpolation functions and 1D convenience wrappers. |
 

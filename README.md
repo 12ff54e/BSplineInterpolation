@@ -50,7 +50,12 @@ InterpolationFunction<double, 2, 3, double> func(
 ```
 Note: this project follows [Semantic Version 2.0.0](https://semver.org/) so the interface will be compatible within one major version.
 
-### Evaluate a CPU-built spline on CUDA
+### Construct and evaluate splines on CUDA
+
+The optional CUDA backend can construct splines directly from samples on the
+GPU, reuse geometry for multiple fields, and generate polynomial coefficients.
+It can also upload an existing CPU spline. The [CUDA guide](docs/cuda.md)
+covers construction, both evaluation representations and stream lifetimes.
 
 Upload a row-layout spline once and pass its view by value to kernels. Each
 thread can evaluate values or mixed derivatives at its own coordinates.
@@ -79,9 +84,8 @@ __global__ void sample(DeviceField::view_type field, const double* xy,
 `DeviceSpline` owns a synchronous snapshot. CPU changes become visible after
 an explicit `upload(f.spline())`. Finish work using a borrowed view before
 replacing or destroying its storage. Compact controls must still be present
-at upload time. Polynomial-only and cell-layout uploads are unsupported in
-this backend. Interpolation, band solves, and polynomial generation run on the
-CPU.
+at upload time. To upload a CPU polynomial, including after control release or from cell
+layout, use `DevicePolynomial`.
 
 For caller-owned buffers, construct a `SplineView<T, D, O, U>` directly.
 Supply a device pointer to the controls and one `AxisView<U>` per axis, with
@@ -117,8 +121,7 @@ ctest --test-dir build/cuda -L intp-cuda --output-on-failure
 
 An installed-package consumer can enable the CUDA language, request
 `find_package(BSplineInterpolation REQUIRED COMPONENTS CUDA)`, and link its
-`.cu` target to `BSplineInterpolationCUDA`. The full on-device tests are in
-`test/src/cuda-evaluation-test.cu`.
+`.cu` target to `BSplineInterpolationCUDA`. The `bspline-cuda-tests` build target and `intp-cuda` CTest label cover the device backend.
 
 ### Reusable evaluation proxies
 
