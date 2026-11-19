@@ -40,6 +40,25 @@ void check_in_range_periodic_coordinates(Assertion& assertion) {
     }
 }
 
+void check_wide_linear_basis(Assertion& assertion) {
+    using Spline = intp::BSpline<double, 1, 1>;
+    const double b = std::numeric_limits<double>::max();
+    const std::array<double, 4> knots{{-b, -b, b, b}};
+    Spline::ControlPointContainer controls(2);
+    controls(0) = 0.;
+    controls(1) = 2.;
+    Spline spline(std::move(controls), intp::util::get_range(knots));
+    for (const double t : {-1., 0., 1.}) {
+        const double x = t * b;
+        assertion(
+            spline({{{x, 1}}}) == 1. + t,
+            "Wide linear span must interpolate its endpoints and midpoint");
+        assertion(
+            std::abs(b * spline.derivative_at({{{x, 1}}}) - 1.) < 1e-14,
+            "The slope over a wide linear span must remain representable");
+    }
+}
+
 void check_extreme_periodic_coordinates(Assertion& assertion) {
     using Spline = intp::BSpline<double, 1, 0>;
     Spline::ControlPointContainer controls(2);
@@ -278,6 +297,7 @@ int main() {
     constexpr double tol = 1e-14;
 
     check_in_range_periodic_coordinates(assertion);
+    check_wide_linear_basis(assertion);
     check_extreme_periodic_coordinates(assertion);
     check_bspline_orders<float>(assertion, std::make_index_sequence<6>{});
     check_bspline_orders<double>(assertion, std::make_index_sequence<6>{});
