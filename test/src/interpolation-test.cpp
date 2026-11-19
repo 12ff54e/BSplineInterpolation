@@ -109,10 +109,6 @@ void check_interpolation_edges(Assertion& assertion) {
     for (const std::size_t count :
          {std::max(std::size_t{2}, degree + 1), std::size_t{9}}) {
         for (const bool uniform : {true, false}) {
-            // Nonperiodic nonuniform degree 0 needs its own constructor fix.
-            if constexpr (degree == 0) {
-                if (!uniform) { continue; }
-            }
             std::vector<T> coords(count), values(count);
             for (std::size_t i = 0; i < count; ++i) {
                 const T offset = !uniform && i > 0 && i + 1 < count

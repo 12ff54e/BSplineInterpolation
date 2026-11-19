@@ -20,6 +20,19 @@
 
 namespace intp {
 
+namespace detail {
+template <typename Coord>
+std::pair<Coord, Coord> unit_grid_range(std::size_t count, bool periodic) {
+#ifdef INTP_PERIODIC_NO_DUMMY_POINT
+    const int repeated_endpoint = periodic ? 0 : 1;
+#else
+    (void)periodic;
+    const int repeated_endpoint = 1;
+#endif
+    return {Coord{}, static_cast<Coord>(count) - repeated_endpoint};
+}
+}  // namespace detail
+
 template <typename T, std::size_t D, std::size_t O, typename U = double>
 class InterpolationFunction;  // Forward declaration, since template has
                               // a member of it.
@@ -549,16 +562,9 @@ class InterpolationFunctionTemplate1D
     InterpolationFunctionTemplate1D(typename base::size_type f_length,
                                     bool periodicity = false)
         : InterpolationFunctionTemplate1D(
-              std::make_pair(typename base::coord_type{},
-                             static_cast<typename base::coord_type>(f_length) -
-#ifdef INTP_PERIODIC_NO_DUMMY_POINT
-                                 (periodicity ? 0 : 1)),
-#else
-                                 1),
-#endif
+              detail::unit_grid_range<U>(f_length, periodicity),
               f_length,
-              periodicity) {
-    }
+              periodicity) {}
 
     template <typename C1, typename C2>
     InterpolationFunctionTemplate1D(std::pair<C1, C2> x_range,
