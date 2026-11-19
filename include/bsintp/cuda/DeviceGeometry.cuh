@@ -97,9 +97,11 @@ class DeviceGeometry {
                             "Incompatible interpolation factors");
                     }
                     for (std::size_t i = 0; i < f.count; ++i) {
-                        if (matrix(i, i) == U{}) {
+                        const U pivot = matrix(i, i);
+                        if (!std::isfinite(pivot) || pivot == U{}) {
                             throw std::invalid_argument(
-                                "Zero interpolation pivot");
+                                "Interpolation pivot must be finite and "
+                                "nonzero");
                         }
                     }
                     next.copy_block(target, matrix.band_data(), f.main_size(),

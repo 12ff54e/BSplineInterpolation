@@ -16,14 +16,7 @@ namespace intp {
 namespace cuda {
 namespace detail {
 
-// Compute (a-b)/(c-d), including spans whose endpoints differ by more
-// than the largest representable coordinate.
-template <typename U>
-INTP_DETAIL_HOST_DEVICE U interval_ratio(U a, U b, U c, U d) {
-    const U num = a - b, den = c - d;
-    if (std::isfinite(num) && std::isfinite(den)) { return num / den; }
-    return (U{0.5} * a - U{0.5} * b) / (U{0.5} * c - U{0.5} * d);
-}
+using intp::detail::interval_ratio;
 
 inline std::size_t polynomial_checked_sum(std::size_t a, std::size_t b) {
     if (b > std::numeric_limits<std::size_t>::max() - a) {
@@ -183,8 +176,8 @@ __global__ void polynomial_basis_matrices(AxisView<U> axis,
         const U left = k[span], right = k[span + 1];
         U* matrix = matrices + c * n * n;
         for (std::size_t i = 0; i < n * n; ++i) { matrix[i] = U{}; }
-        // No coordinate selects a zero-width interior span.
-        if (right > left) {
+        // The final degree-zero cell may contain just the closed endpoint.
+        if (O == 0 || right > left) {
             matrix[O * n] = U{1};
             for (std::size_t degree = 1; degree <= O; ++degree) {
                 for (std::size_t j = 0; j <= degree; ++j) {

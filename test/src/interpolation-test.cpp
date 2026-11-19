@@ -15,6 +15,76 @@
 
 namespace {
 
+template <std::size_t O, typename U>
+void check_representable_knots(Assertion& assertion,
+                               std::vector<U> x,
+                               bool periodic = false) {
+    const auto count = x.size() - (periodic ? 1 : 0);
+#ifdef INTP_PERIODIC_NO_DUMMY_POINT
+    const auto inputs = count;
+#else
+    const auto inputs = x.size();
+#endif
+    std::vector<U> y(inputs);
+    for (std::size_t i = 0; i < inputs; ++i) {
+        y[i] = static_cast<U>(2 + 3 * (i % count));
+    }
+    intp::InterpolationFunction1D<O, U, U> f(
+        intp::util::get_range(x), intp::util::get_range(y), periodic);
+    const auto check = [&] {
+        for (std::size_t i = 0; i < count; ++i) {
+            assertion(
+                std::abs(f.at(x[i]) - y[i]) <=
+                    64 * std::numeric_limits<U>::epsilon() * y[i],
+                "Representable interpolation node must reproduce its input");
+            assertion(std::abs(f.derivative_at({{x[i]}}, {{0}}) - y[i]) <=
+                          64 * std::numeric_limits<U>::epsilon() * y[i],
+                      "Zeroth derivative must reproduce its input");
+        }
+    };
+    check();
+    f.generate_polynomial_form();
+    f.release_control_points();
+    check();
+}
+
+void check_rounded_knots(Assertion& assertion) {
+    check_representable_knots<0, double>(assertion, {1.2e308, 1.3e308});
+    check_representable_knots<0, double>(assertion,
+                                         {0., 1., std::nextafter(1., 2.), 2.});
+    check_representable_knots<0, double>(assertion,
+                                         {0., 1., std::nextafter(1., 2.)});
+    std::vector<double> large(5);
+    for (std::size_t i = 0; i < large.size(); ++i) {
+        large[i] = (1.01 + .03 * i) * 1e308;
+    }
+    check_representable_knots<2>(assertion, large);
+    check_representable_knots<1, float>(assertion, {-.01f, .01f, 3.f, 1e8f},
+                                        true);
+    const double lo = 1., hi = std::nextafter(lo, 2.);
+    const std::vector<double> y{2., 5.};
+    intp::InterpolationFunction1D<0> uniform(std::make_pair(lo, hi),
+                                             intp::util::get_range(y));
+    assertion(uniform(lo) == y.front() && uniform(hi) == y.back(),
+              "Adjacent uniform samples need separate degree-zero cells");
+
+    // The last padded periodic knot cannot be represented for these inputs.
+    const std::vector<double> impossible{1.e308, 1.5e308, 1.7e308};
+    std::vector<double> data{2., 5.};
+#ifndef INTP_PERIODIC_NO_DUMMY_POINT
+    data.push_back(2.);
+#endif
+    using Linear = intp::InterpolationFunction1D<1>;
+    Linear valid(std::make_pair(0., 2.), intp::util::get_range(data), true);
+    bool rejected = false;
+    try {
+        valid = Linear(intp::util::get_range(impossible),
+                       intp::util::get_range(data), true);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assertion(rejected && valid(0.) == 2. && valid(1.) == 5.,
+              "Unrepresentable padded knots must preserve the old interpolant");
+}
+
 template <std::size_t degree>
 intp_test::ReferenceValue polynomial_value(long double x,
                                            std::size_t derivative) {
@@ -389,6 +459,7 @@ int main() {
     // MMA.
 
     Assertion assertion;
+    check_rounded_knots(assertion);
     constexpr double tol = 1e-13;
 
     check_interpolation_orders<float>(assertion, std::make_index_sequence<6>{});
@@ -721,7 +792,7 @@ int main() {
     // dimension, thus we can use the origin non-periodic data to interpolate a
     // periodic spline function
 
-    InterpolationFunction1D<1> interp1_periodic_segment(util::get_range(f),
+    InterpolationFunction1D<0> interp1_periodic_segment(util::get_range(f),
                                                         true);
     InterpolationFunction1D<1> interp1_periodic_linear(util::get_range(f),
                                                        true);

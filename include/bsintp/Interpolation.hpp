@@ -7,6 +7,7 @@
 #include <initializer_list>
 
 #include "InterpolationTemplate.hpp"
+#include "detail/Knots.hpp"
 
 namespace intp {
 
@@ -398,6 +399,18 @@ class InterpolationFunction {
                          coord_type{.5} * static_cast<coord_type>(extra)) *
                             dx_[dim_ind];
             }
+        } else if CPP17_CONSTEXPR_ (order == 0) {
+            const coord_type lo = x_range.first, hi = x_range.second;
+            const auto dx = dx_[dim_ind];
+            for (size_type i = 1; i < n; ++i) {
+                if (!(detail::uniform_sample(lo, hi, dx, i - 1, n) <
+                      detail::uniform_sample(lo, hi, dx, i, n))) {
+                    throw std::invalid_argument(
+                        "Uniform samples must be distinct");
+                }
+                xs[i] = detail::constant_uniform_separator(lo, hi, dx, i, n);
+            }
+            xs.back() = hi;
         } else {
             for (size_type i = order + 1; i < xs.size() - order - 1; ++i) {
                 xs[i] = x_range.first +
@@ -435,33 +448,27 @@ class InterpolationFunction {
             throw std::invalid_argument(
                 "Coordinate count differs from interpolation mesh dimension");
         }
-        for (size_type i = 1; i < n; ++i) {
-            if (!(input_coord[i] > input_coord[i - 1])) {
+        for (size_type i = 0; i < n; ++i) {
+            if (!std::isfinite(input_coord[i]) ||
+                (i && !(input_coord[i] > input_coord[i - 1]))) {
                 throw std::invalid_argument(
-                    "Interpolation coordinates must be strictly increasing");
+                    "Interpolation coordinates must be finite and strictly "
+                    "increasing");
             }
         }
         typename spline_type::KnotContainer xs(
             periodic ? n + 2 * order + (1 - order % 2) : n + order + 1);
 
         if (periodic) {
-            for (size_type i = 1; i < n; ++i) {
-                xs[order + i] =
-                    order % 2 == 0
-                        ? coord_type{.5} * (input_coord[i - 1] + input_coord[i])
-                        : input_coord[i];
-            }
-            const auto period = input_coord.back() - input_coord.front();
-            for (size_type i = order + 1; i > 0; --i) {
-                xs[i - 1] = xs[i - 1 + n - 1] - period;
-            }
-            for (size_type i = order + n; i < xs.size(); ++i) {
-                xs[i] = xs[i - (n - 1)] + period;
+            for (size_type i = 0; i < xs.size(); ++i) {
+                xs[i] = detail::periodic_nonuniform_knot<order>(
+                    input_coord.data(), i, n - 1);
             }
         } else if CPP17_CONSTEXPR_ (order == 0) {
             xs.front() = input_coord.front();
             for (size_type i = 1; i < n; ++i) {
-                xs[i] = coord_type{.5} * (input_coord[i - 1] + input_coord[i]);
+                xs[i] =
+                    detail::knot_midpoint(input_coord[i - 1], input_coord[i]);
             }
             xs.back() = input_coord.back();
         } else {
@@ -473,11 +480,21 @@ class InterpolationFunction {
             }
             for (size_type i = order + 1; i < n; ++i) {
                 window_sum += input_coord[i - 1];
-                xs[i] = window_sum / static_cast<coord_type>(order);
+                xs[i] = detail::knot_average<order>(
+                    input_coord.data() + i - order, window_sum);
                 window_sum -= input_coord[i - order];
             }
             std::fill(xs.begin() + static_cast<diff_type>(n), xs.end(),
                       input_coord.back());
+        }
+
+        const auto end = periodic ? n - 1 + order : n;
+        if (!std::all_of(xs.begin(), xs.end(),
+                         [](coord_type x) { return std::isfinite(x); }) ||
+            !std::is_sorted(xs.begin(), xs.end()) ||
+            !detail::valid_knot_ends<order>(xs.data(), end, periodic)) {
+            throw std::invalid_argument(
+                "Interpolation knots cannot represent this axis");
         }
 
         INTP_LOG_TRACE_LAZY([&](std::ostream& out) {

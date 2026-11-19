@@ -4,6 +4,7 @@
 #include <cuda_runtime_api.h>
 #include <bsintp/BSpline.hpp>
 #include <bsintp/cuda/SplineView.cuh>
+#include <bsintp/detail/Knots.hpp>
 
 #include <cmath>
 #include <cstddef>
@@ -79,8 +80,7 @@ AxisView<U> describe_axis(const BSpline<T, D, O, U>& spline,
     const auto& bounds = spline.range(d);
     const auto end = periodic ? count + O : count;
     if (bounds.first != first[O] || bounds.second != first[end] ||
-        !(first[O] < first[O + 1]) || !(first[end - 1] < first[end]) ||
-        (periodic && !std::isfinite(bounds.second - bounds.first))) {
+        !intp::detail::valid_knot_ends<O>(&*first, end, periodic)) {
         throw std::invalid_argument("Invalid CUDA spline axis range");
     }
     return {nullptr,      knots,         count,   stride,
