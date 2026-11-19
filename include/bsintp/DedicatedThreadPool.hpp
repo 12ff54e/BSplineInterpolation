@@ -3,13 +3,12 @@
 
 #include "Log.hpp"
 
-#include <atomic>
 #include <condition_variable>
-#include <deque>
 #include <future>  // packaged_task
+#include <list>
 #include <memory>
 #include <mutex>  // unique_lock, mutex
-#include <queue>
+#include <stdexcept>
 #include <thread>   // hardware_concurrency
 #include <utility>  // move
 #include <vector>
@@ -45,12 +44,19 @@ class DedicatedThreadPool {
 #endif
 
         shared_working_queue() = default;
-        void push(task_type&& task) {
+        // Transfer already accepted tasks without allocating on a worker.
+        void take_batch(std::list<task_type>& source) {
             lock_type lk(deq_mutex);
+            auto end = source.begin();
+            size_t count = 0;
+            while (end != source.end() && count < BATCH_SIZE) {
+                ++end;
+                ++count;
+            }
+            deq.splice(deq.end(), source, source.begin(), end);
 #ifdef INTP_DEBUG
-            ++submitted;
+            submitted += count;
 #endif
-            deq.push_back(std::move(task));
         }
         bool try_pop(task_type& task) {
             lock_type lk(deq_mutex);
@@ -73,16 +79,12 @@ class DedicatedThreadPool {
             return true;
         }
         bool empty() const {
-            bool empty_;
-            {
-                lock_type lk(deq_mutex);
-                empty_ = deq.empty();
-            }
-            return empty_;
+            lock_type lk(deq_mutex);
+            return deq.empty();
         }
 
        private:
-        std::deque<task_type> deq;
+        std::list<task_type> deq;
         mutable std::mutex deq_mutex;
     };
 
@@ -95,6 +97,8 @@ class DedicatedThreadPool {
         : join_threads(threads) {
         auto t_num = num == 0 ? DEFAULT_THREAD_NUM : num;
         try {
+            worker_queues.reserve(t_num);
+            threads.reserve(t_num);
             for (size_t i = 0; i < t_num; i++) {
                 worker_queues.emplace_back(new shared_working_queue{});
             }
@@ -128,7 +132,7 @@ class DedicatedThreadPool {
                     << ptr->executed + ptr->stealing << '\t' << ptr->stolen
                     << '\t' << ptr->stealing << '\n';
             }
-            out << "NOTE: Submitted = Executed - Stolen + Stealing\n";
+            out << "NOTE: Submitted = Executed + Stolen - Stealing\n";
         });
     }
 
@@ -142,7 +146,10 @@ class DedicatedThreadPool {
         auto res = task.get_future();
         {
             lock_type lk(main_queue_mutex);
-            main_queue.push(std::move(task));
+            if (stopping) {
+                throw std::runtime_error("Thread pool is shutting down");
+            }
+            main_queue.push_back(std::move(task));
 #ifdef INTP_DEBUG
             ++submitted;
 #endif
@@ -165,6 +172,10 @@ class DedicatedThreadPool {
     }
 
     size_t thread_num() const { return threads.size(); }
+
+    static bool is_worker_thread() noexcept {
+        return worker_queue_ptr != nullptr;
+    }
 
     /**
      * @brief Singleton style instance getter
@@ -207,7 +218,7 @@ class DedicatedThreadPool {
             // Pair the predicate update with the wait mutex to prevent a
             // notification from being lost just before a worker blocks.
             lock_type lk(main_queue_mutex);
-            should_terminate.store(true, std::memory_order_relaxed);
+            stopping = true;
         }
         cv.notify_all();
     }
@@ -216,11 +227,7 @@ class DedicatedThreadPool {
         {
             lock_type lk(main_queue_mutex);
             if (main_queue.empty()) { return false; }
-            size_t c{};
-            while (c++ < BATCH_SIZE && !main_queue.empty()) {
-                worker_queue_ptr->push(std::move(main_queue.front()));
-                main_queue.pop();
-            }
+            worker_queue_ptr->take_batch(main_queue);
         }
         return worker_queue_ptr->try_pop(task);
     }
@@ -245,22 +252,27 @@ class DedicatedThreadPool {
     void thread_loop(size_t idx) {
         thread_idx = idx;
         worker_queue_ptr = worker_queues[idx].get();
-        task_type task;
         // Fetch task from local queue, main queue and other thread's local
         // queue in order.
-        while (!should_terminate.load(std::memory_order_relaxed)) {
+        for (;;) {
+            task_type task;
             if (worker_queue_ptr->try_pop(task) || try_pop_from_main(task) ||
                 try_steal_from_others(task)) {
                 task();
             } else {
                 lock_type lk(main_queue_mutex);
-                // Wait until there are tasks in main queue (awaked by
-                // notify_one in queue_task), or the thread pool is being
-                // shutdown (awaked by notify_all in destructor)
-                cv.wait(lk, [this] {
-                    return !main_queue.empty() ||
-                           should_terminate.load(std::memory_order_relaxed);
-                });
+                // A batch can move to a worker between notification and wake.
+                // Recheck every source under the submission mutex before
+                // sleeping or finishing the drain.
+                const auto has_work = [this] {
+                    if (!main_queue.empty()) { return true; }
+                    for (const auto& queue : worker_queues) {
+                        if (!queue->empty()) { return true; }
+                    }
+                    return false;
+                };
+                if (stopping && !has_work()) { break; }
+                cv.wait(lk, [&] { return stopping || has_work(); });
             }
         }
     }
@@ -268,12 +280,12 @@ class DedicatedThreadPool {
 #ifdef INTP_DEBUG
     size_t submitted{};
 #endif
-    std::atomic<bool> should_terminate{false};
+    bool stopping = false;             // Protected by main_queue_mutex.
     std::mutex main_queue_mutex;       // Protects main task queue
     std::condition_variable cv;        // Signals for thread sleep/awake
     std::vector<std::thread> threads;  // Thread container
 
-    std::queue<task_type> main_queue;  // Main queue for tasks
+    std::list<task_type> main_queue;  // Main queue for tasks
 #if __cplusplus >= 201703L
     inline static thread_local std::size_t thread_idx{};
     // Local queue ptr for tasks

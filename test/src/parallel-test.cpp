@@ -14,6 +14,26 @@ static_assert(__cplusplus == 201103L, "This test must compile in C++11 mode");
 
 namespace {
 
+void check_nested(Assertion& assertion) {
+    auto& pool = intp::DedicatedThreadPool<void>::get_instance(8);
+    std::promise<void> start;
+    const auto all_busy = start.get_future().share();
+    std::atomic<std::size_t> ready{0}, visits{0};
+    std::vector<std::future<void>> workers;
+    for (std::size_t i = 0; i < pool.thread_num(); ++i) {
+        workers.emplace_back(pool.queue_task([&] {
+            if (++ready == pool.thread_num()) { start.set_value(); }
+            all_busy.wait();
+            intp::parallel_for(7, 2, [&](std::size_t first, std::size_t last) {
+                visits += last - first;
+            });
+        }));
+    }
+    for (auto& task : workers) { task.get(); }
+    assertion(visits == 7 * pool.thread_num(),
+              "Nested parallel work must finish on a saturated pool");
+}
+
 void check_ranges(Assertion& assertion) {
     for (std::size_t count : {0u, 1u, 17u, 1003u}) {
         for (std::size_t grain : {1u, 5u, 64u, 2000u}) {
@@ -71,6 +91,7 @@ void check_failure(bool caller, Assertion& assertion) {
 
 int main() {
     Assertion assertion;
+    check_nested(assertion);
     check_ranges(assertion);
     check_failure(true, assertion);
     check_failure(false, assertion);
