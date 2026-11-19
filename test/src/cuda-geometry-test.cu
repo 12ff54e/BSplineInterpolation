@@ -218,8 +218,16 @@ void check_nodal_geometry(std::vector<U> x,
     }
     auto field =
         host.interpolate(intp::Mesh<U, 1>(intp::util::get_range(values)));
+#ifdef INTP_CELL_LAYOUT
+    bool rejected = false;
+    try {
+        const intp::cuda::DeviceSpline<U, 1, O, U> snapshot(field.spline());
+    } catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "compact snapshots require CPU row-layout controls");
+#else
     const intp::cuda::DeviceSpline<U, 1, O, U> snapshot(field.spline());
     verify(snapshot.view());
+#endif
     field.generate_polynomial_form();
     const intp::cuda::DevicePolynomial<U, 1, O, U> poly(field.spline());
     verify(poly.view());
