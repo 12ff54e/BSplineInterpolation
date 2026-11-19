@@ -406,6 +406,25 @@ void check_raw_periodic() {
     }
 }
 
+void check_wide_linear_basis() {
+    using Spline = intp::BSpline<double, 1, 1>;
+    const double b = std::numeric_limits<double>::max();
+    const std::array<double, 4> knots{{-b, -b, b, b}};
+    Spline::ControlPointContainer controls(2);
+    controls(0) = 0.;
+    controls(1) = 2.;
+    Spline spline(std::move(controls), intp::util::get_range(knots));
+    DeviceSpline<double, 1, 1> owner(spline);
+    Batch<double, 1> batch({{{-b}, {1}}, {{0.}, {1}}, {{b}, {1}}});
+    const auto results = batch.run(owner.view());
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        const auto& r = results[i];
+        check_status(r, Status::success);
+        near(r.value, i, 0., "compact wide linear span");
+        near(r.derivative * b, 1., 1e-14, "compact wide linear span slope");
+    }
+}
+
 void check_float_periodic_seam() {
     using S = intp::BSpline<float, 1, 0, float>;
     const float lower = -2.25f, upper = std::nextafter(1.75f, 2.f);
@@ -515,6 +534,7 @@ int main() {
         check_raw_periodic<0>();
         check_raw_periodic<2>();
         check_float_periodic_seam();
+        check_wide_linear_basis();
         check_vector_4d();
 #endif
     } catch (const std::exception& error) {

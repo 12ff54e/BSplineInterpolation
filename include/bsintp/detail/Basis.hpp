@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <type_traits>
 
 #if defined(__CUDACC__) || defined(__CUDA__)
 #define INTP_DETAIL_HOST_DEVICE __host__ __device__
@@ -43,17 +45,56 @@ INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
     return wrapped >= upper ? lower : wrapped;
 }
 
-// The active knot span starts at seg_idx_iter. Build the order+1 basis
-// weights, differentiating order-spline_order times. Call with zeroed storage.
-template <std::size_t order, typename Knot, typename U>
+// NVCC can use a type-scope constant in device code even when the host
+// standard library declares numeric_limits::max() as a host-only function.
+template <typename U>
+struct BasisLimit {
+    static constexpr U maximum = std::numeric_limits<U>::max();
+};
+
+// Test the ordered endpoints before subtracting them. An equality can be a
+// rounding tie at the limit of the coordinate type's exponent range.
+template <typename W>
+INTP_DETAIL_HOST_DEVICE constexpr bool wide_difference(W high, W low, W limit) {
+    return low < W{} && high >= limit + low;
+}
+
+// The slow path uses the ordinary arithmetic on narrower subintervals, which
+// can include subnormal knot spacings even within a very wide support.
+template <typename W>
+INTP_DETAIL_HOST_DEVICE constexpr W wide_basis_term(W weight,
+                                                    W a,
+                                                    W b,
+                                                    W high,
+                                                    W low) {
+    return wide_difference(high, low, BasisLimit<W>::maximum) ||
+                   wide_difference(a, b, BasisLimit<W>::maximum) ||
+                   wide_difference(b, a, BasisLimit<W>::maximum)
+               ? weight * ((.5 * a - .5 * b) / (.5 * high - .5 * low))
+               : weight * (a - b) / (high - low);
+}
+
+template <bool wide, typename U, typename A, typename B, typename Knot>
+INTP_DETAIL_HOST_DEVICE constexpr auto basis_term(U weight,
+                                                  A a,
+                                                  B b,
+                                                  Knot high,
+                                                  Knot low)
+    -> decltype(weight * (a - b) / (high - low)) {
+    using W = decltype(weight * (a - b) / (high - low));
+    return wide ? wide_basis_term<W>(weight, a, b, high, low)
+                : weight * (a - b) / (high - low);
+}
+
+template <std::size_t order, bool wide, typename Knot, typename U>
 INTP_DETAIL_HOST_DEVICE
 #if __cplusplus >= 201402L
     constexpr
 #endif
-    void basis_weights(const Knot* seg_idx_iter,
-                       U x,
-                       std::size_t spline_order,
-                       U* weights) {
+    void basis_recurrence(const Knot* seg_idx_iter,
+                          U x,
+                          std::size_t spline_order,
+                          U* weights) {
     weights[order] = 1;
 
     for (std::size_t i = 1; i <= spline_order; ++i) {
@@ -66,13 +107,14 @@ INTP_DETAIL_HOST_DEVICE
             const auto right_iter =
                 seg_idx_iter + static_cast<std::ptrdiff_t>(j + 1);
             weights[idx_begin + j] =
-                (j == 0 ? 0
-                        : weights[idx_begin + j] * (x - *left_iter) /
-                              (*(right_iter - 1) - *left_iter)) +
+                (j == 0
+                     ? 0
+                     : basis_term<wide>(weights[idx_begin + j], x, *left_iter,
+                                        *(right_iter - 1), *left_iter)) +
                 (idx_begin + j == order
                      ? 0
-                     : weights[idx_begin + j + 1] * (*right_iter - x) /
-                           (*right_iter - *(left_iter + 1)));
+                     : basis_term<wide>(weights[idx_begin + j + 1], *right_iter,
+                                        x, *right_iter, *(left_iter + 1)));
         }
     }
 
@@ -87,14 +129,40 @@ INTP_DETAIL_HOST_DEVICE
             weights[idx_begin + j] =
                 static_cast<U>(i) *
                 ((j == 0 ? U{}
-                         : weights[idx_begin + j] /
-                               (*(right_iter - 1) - *left_iter)) -
+                         : basis_term<wide>(weights[idx_begin + j], U{1}, U{},
+                                            *(right_iter - 1), *left_iter)) -
                  (idx_begin + j == order
                       ? U{}
-                      : weights[idx_begin + j + 1] /
-                            (*right_iter - *(left_iter + 1))));
+                      : basis_term<wide>(weights[idx_begin + j + 1], U{1}, U{},
+                                         *right_iter, *(left_iter + 1))));
         }
     }
+}
+
+// The active knot span starts at span. Build the order+1 basis weights,
+// differentiating order-spline_order times. Call with zeroed storage.
+template <std::size_t order, typename Knot, typename U>
+INTP_DETAIL_HOST_DEVICE
+#if __cplusplus >= 201402L
+    constexpr
+#endif
+    void basis_weights(const Knot* span,
+                       U x,
+                       std::size_t spline_order,
+                       U* weights) {
+    if (order) {
+        using W = typename std::common_type<Knot, U>::type;
+        constexpr W limit = BasisLimit<Knot>::maximum;
+        const W first = span[1 - static_cast<std::ptrdiff_t>(order)],
+                last = span[order];
+        // Bound every knot and query difference once per active window.
+        if (wide_difference<W>(x > last ? x : last, x < first ? x : first,
+                               limit)) {
+            basis_recurrence<order, true>(span, x, spline_order, weights);
+            return;
+        }
+    }
+    basis_recurrence<order, false>(span, x, spline_order, weights);
 }
 
 }  // namespace detail
