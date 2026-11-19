@@ -18,7 +18,7 @@
 
 #include "Allocator.hpp"
 #include "Mesh.hpp"
-#include "detail/Basis.hpp"
+#include "detail/Knots.hpp"
 #include "util.hpp"
 
 namespace intp {
@@ -199,6 +199,26 @@ class BSpline {
             }
         }
         return basic_poly_coef;
+    }
+
+    // Recover coefficients on a unit-width span when the physical Taylor
+    // expansion would multiply an unrepresentable width power by a derivative.
+    static base_poly_mat_type cell_poly_coef(knot_const_iterator span) {
+        const auto width = span[1] - span[0];
+        if (order > 1 && width > knot_type{}) {
+            const auto power = util::pow(width, order);
+            if (power == knot_type{} || !std::isfinite(power)) {
+                std::array<knot_type, 2 * order + 2> normalized;
+                for (size_type j = 0; j < normalized.size(); ++j) {
+                    const auto x = span[static_cast<diff_type>(j) -
+                                        static_cast<diff_type>(order)];
+                    normalized[j] =
+                        detail::interval_ratio(x, span[0], span[1], span[0]);
+                }
+                return calc_local_poly_coef(normalized.data() + order);
+            }
+        }
+        return calc_local_poly_coef(span);
     }
 
     /**
@@ -1219,8 +1239,8 @@ class BSpline {
                     if (uniformity(d, indices[d] + order)) {
                         poly_1d_ptr[d] = &uniform_poly;
                     } else {
-                        poly_1d[d] = calc_local_poly_coef(knots_begin(d) +
-                                                          indices[d] + order);
+                        poly_1d[d] =
+                            cell_poly_coef(knots_begin(d) + indices[d] + order);
                         poly_1d_ptr[d] = &poly_1d[d];
                     }
                 }
@@ -1299,6 +1319,13 @@ class BSpline {
         util::index_sequence<Indices...>,
         DimArray<knot_const_iterator> knot_iters,
         DimArray<std::pair<knot_type, size_type>> coord_with_hints) const {
+        if CPP17_CONSTEXPR_ (order == 0) {
+            // The final constant cell may consist of the upper endpoint alone.
+            return poly_coefs_(
+                ext_ind_type{static_cast<size_type>(knot_iters[Indices] -
+                                                    knots_begin(Indices))...,
+                             0});
+        }
         DimArray<knot_type> ts{
             ((std::get<0>(coord_with_hints[Indices]) - knot_iters[Indices][0]) /
              (knot_iters[Indices][1] - knot_iters[Indices][0]))...};
@@ -1336,6 +1363,13 @@ class BSpline {
             coord_deri_hint_tuple) const {
         using util::factorial;
 
+        if CPP17_CONSTEXPR_ (order == 0) {
+            // The final constant cell may consist of the upper endpoint alone.
+            return poly_coefs_(
+                ext_ind_type{static_cast<size_type>(knot_iters[Indices] -
+                                                    knots_begin(Indices))...,
+                             0});
+        }
         DimArray<size_type> deri_order{};
         DimArray<knot_type> ts{};
         auto poly_size = size_type{1};

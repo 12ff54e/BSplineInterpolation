@@ -1,4 +1,6 @@
+#include <bsintp/cuda/Construction.cuh>
 #include <bsintp/cuda/DeviceGeometry.cuh>
+#include <bsintp/cuda/Polynomial.cuh>
 
 #include <cmath>
 #include <iostream>
@@ -173,6 +175,98 @@ void check_cases() {
     }
 }
 
+template <std::size_t O, typename U>
+void check_nodal_geometry(std::vector<U> x,
+                          bool periodic = false,
+                          bool uniform = false) {
+    using G = intp::cuda::DeviceGeometry<1, O, U>;
+    using Host = intp::InterpolationFunctionTemplate<U, 1, O, U>;
+    const auto count = x.size() - (periodic ? 1 : 0);
+    const auto inputs = input_count(count, periodic);
+    const Host host =
+        uniform ? Host(periodic, inputs, std::make_pair(x.front(), x.back()))
+                : Host(periodic, inputs, intp::util::get_range(x));
+    const DeviceCoordinates<U> coordinates(x);
+    using Axis = intp::cuda::GeometryAxis<U>;
+    const typename G::axes_type axes{
+        {uniform ? Axis::uniform(inputs, x.front(), x.back(), periodic)
+                 : Axis::nonuniform(inputs, coordinates.data(), periodic)}};
+    G direct(axes), uploaded(host);
+    std::vector<U> values(inputs);
+    for (std::size_t i = 0; i < inputs; ++i) {
+        values[i] = static_cast<U>(2 + 3 * (i % count));
+    }
+    DeviceCoordinates<U> samples(values), output(values);
+    const auto verify = [&](auto view) {
+        intp::cuda::detail::check_cuda(
+            intp::cuda::evaluate_batch(view, coordinates.data(), output.data(),
+                                       count),
+            "Evaluating interpolation nodes");
+        const auto result = download(output.data(), count);
+        for (std::size_t i = 0; i < count; ++i) {
+            near(result[i], values[i], 64 * std::numeric_limits<U>::epsilon(),
+                 "interpolation at input sample");
+        }
+    };
+    intp::cuda::ConstructionWorkspace<U, 1, O, U> ws;
+    for (const auto* geometry : {&direct, &uploaded}) {
+        ws.solve(geometry->view(), samples.data());
+        verify(ws.view());
+        intp::cuda::DevicePolynomial<U, 1, O, U> poly;
+        poly.generate(ws.view());
+        verify(poly.view());
+    }
+    auto field =
+        host.interpolate(intp::Mesh<U, 1>(intp::util::get_range(values)));
+    const intp::cuda::DeviceSpline<U, 1, O, U> snapshot(field.spline());
+    verify(snapshot.view());
+    field.generate_polynomial_form();
+    const intp::cuda::DevicePolynomial<U, 1, O, U> poly(field.spline());
+    verify(poly.view());
+}
+
+void check_numerical_knots() {
+    check_nodal_geometry<0, double>({1.2e308, 1.3e308});
+    check_nodal_geometry<0, double>({0., 1., std::nextafter(1., 2.), 2.});
+    check_nodal_geometry<0, double>({0., 1., std::nextafter(1., 2.)});
+    check_nodal_geometry<0, double>({1., std::nextafter(1., 2.)}, false, true);
+    std::vector<double> large(5);
+    for (std::size_t i = 0; i < large.size(); ++i) {
+        large[i] = (1.01 + .03 * i) * 1e308;
+    }
+    check_nodal_geometry<2>(large);
+    check_nodal_geometry<1, float>({-.01f, .01f, 3.f, 1e8f}, true);
+
+    // The periodic padded knots for this linear axis exceed double's range.
+    using G = intp::cuda::DeviceGeometry<1, 1>;
+    const auto n = input_count(2, true);
+    const DeviceCoordinates<double> x({1.0e308, 1.5e308, 1.7e308});
+    G good(G::axes_type{
+        {intp::cuda::GeometryAxis<double>::uniform(n, 0., 2., true)}});
+    const auto before = good.view();
+    bool rejected = false;
+    try {
+        good.build(G::axes_type{
+            {intp::cuda::GeometryAxis<double>::nonuniform(n, x.data(), true)}});
+    } catch (const std::invalid_argument&) { rejected = true; }
+    require(
+        rejected && good.view().factors[0].entries == before.factors[0].entries,
+        "unrepresentable padding must preserve previous geometry");
+
+    intp::InterpolationFunctionTemplate<double, 1, 1> empty(
+        2, std::make_pair(0., 2.));
+    const auto retained = std::move(empty);
+    require(retained.geometry_spline().range(0).second == 2.,
+            "host geometry move");
+    rejected = false;
+    try {
+        good.upload(empty);
+    } catch (const std::logic_error&) { rejected = true; }
+    require(
+        rejected && good.view().factors[0].entries == before.factors[0].entries,
+        "failed host geometry upload must preserve previous factors");
+}
+
 void check_long_axis() {
     constexpr std::size_t n = 4097;
     using G = intp::cuda::DeviceGeometry<1, 3>;
@@ -255,6 +349,7 @@ int main() {
         check_cases<3>();
         check_cases<4>();
         check_cases<5>();
+        check_numerical_knots();
         check_mixed_and_rollback();
         check_long_axis();
     } catch (const std::exception& error) {

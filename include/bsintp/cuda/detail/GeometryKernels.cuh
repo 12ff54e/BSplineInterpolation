@@ -3,6 +3,7 @@
 
 #include <cuda_runtime.h>
 #include <bsintp/cuda/GeometryView.cuh>
+#include <bsintp/detail/Knots.hpp>
 
 namespace intp {
 namespace cuda {
@@ -14,7 +15,8 @@ __device__ U geometry_sample(const GeometryAxis<U>& input,
                              std::size_t coordinates) {
     if (!input.uniform_spacing) { return input.coordinates[i]; }
     const U dx = (input.upper - input.lower) / static_cast<U>(coordinates - 1);
-    return input.lower + static_cast<U>(i) * dx;
+    return intp::detail::uniform_sample(input.lower, input.upper, dx, i,
+                                        coordinates);
 }
 
 template <std::size_t O, typename U>
@@ -27,6 +29,10 @@ __device__ U geometry_knot(const GeometryAxis<U>& input,
         if (!input.periodic) {
             if (i <= O) { return input.lower; }
             if (i >= n) { return input.upper; }
+            if constexpr (O == 0) {
+                return intp::detail::constant_uniform_separator(
+                    input.lower, input.upper, dx, i, n);
+            }
         }
         const auto extra = input.periodic ? 2 * O + (1 - O % 2) : O + 1;
         return input.lower +
@@ -34,24 +40,16 @@ __device__ U geometry_knot(const GeometryAxis<U>& input,
     }
     const auto* x = input.coordinates;
     if (input.periodic) {
-        // The primary block contains the right-hand data nodes (odd degree)
-        // or the adjacent midpoints (even degree). Extend by whole periods,
-        // including multiple cycles when an axis has fewer than O controls.
-        const auto j =
-            i <= O ? count - 1 - (O - i) % count : (i - O - 1) % count;
-        const U base = O % 2 ? x[j + 1] : U{.5} * (x[j] + x[j + 1]);
-        const U period = x[count] - x[0];
-        return i <= O ? base - static_cast<U>(1 + (O - i) / count) * period
-                      : base + static_cast<U>((i - O - 1) / count) * period;
+        return intp::detail::periodic_nonuniform_knot<O>(x, i, count);
     }
     if (i <= O) { return x[0]; }
     if (i >= n) { return x[n - 1]; }
     if constexpr (O == 0) {
-        return U{.5} * (x[i - 1] + x[i]);
+        return intp::detail::knot_midpoint(x[i - 1], x[i]);
     } else {
         U sum{};
         for (std::size_t j = i - O; j < i; ++j) { sum += x[j]; }
-        return sum / static_cast<U>(O);
+        return intp::detail::knot_average<O>(x + i - O, sum);
     }
 }
 
@@ -91,10 +89,11 @@ __global__ void assemble_geometry_rows(GeometryAxis<U> input,
              static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          i < n; i += stride) {
         if (i == 0 &&
-            (!(a.knots[O] < a.knots[O + 1]) ||
-             !(a.knots[knot_end - 1] < a.knots[knot_end]) ||
-             (a.periodic && !std::isfinite(a.knots[knot_end] - a.knots[O])))) {
+            !intp::detail::valid_knot_ends<O>(a.knots, knot_end, a.periodic)) {
             atomicCAS(status, 0, 1);
+        }
+        for (auto j = i + 1; j < a.knot_count; j += n) {
+            if (a.knots[j] < a.knots[j - 1]) { atomicCAS(status, 0, 1); }
         }
         if (!a.periodic && (i == 0 || i == n - 1)) {
             entries[f.offset(i, i)] = U{1};
