@@ -123,7 +123,8 @@ class AlignedAllocator {
 
     template <class U, class... Args>
     void construct(U* p, Args&&... args) {
-        ::new (reinterpret_cast<void*>(p)) U(std::forward<Args>(args)...);
+        ::new (const_cast<void*>(static_cast<const void*>(p)))
+            U(std::forward<Args>(args)...);
     }
 
     void destroy(pointer p) { p->~T(); }
@@ -173,7 +174,8 @@ class AlignedAllocator<const T, Align> {
 
     template <class U, class... Args>
     void construct(U* p, Args&&... args) {
-        ::new (reinterpret_cast<void*>(p)) U(std::forward<Args>(args)...);
+        ::new (const_cast<void*>(static_cast<const void*>(p)))
+            U(std::forward<Args>(args)...);
     }
 
     void destroy(pointer p) { p->~T(); }
