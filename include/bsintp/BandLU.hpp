@@ -1,6 +1,7 @@
 #ifndef INTP_BANDLU
 #define INTP_BANDLU
 
+#include <stdexcept>
 #include <type_traits>
 
 #include "BandMatrix.hpp"
@@ -17,27 +18,48 @@ class BandLUBase : public util::CRTP<Solver<Matrix>> {
    public:
     using matrix_type = Matrix;
 
-    BandLUBase() noexcept : is_computed_(false) {}
+    BandLUBase() = default;
+    BandLUBase(const BandLUBase&) = default;
+
+    BandLUBase(BandLUBase&& other) noexcept(
+        std::is_nothrow_move_constructible<matrix_type>::value)
+        : is_computed_(other.take_readiness()),
+          lu_store_(std::move(other.lu_store_)) {}
+
+    BandLUBase& operator=(const BandLUBase& other) {
+        if (this != &other) {
+            is_computed_ = false;
+            lu_store_ = other.lu_store_;
+            is_computed_ = other.is_computed_;
+        }
+        return *this;
+    }
+
+    BandLUBase& operator=(BandLUBase&& other) noexcept(
+        std::is_nothrow_move_assignable<matrix_type>::value) {
+        if (this != &other) {
+            const bool ready = other.take_readiness();
+            is_computed_ = false;
+            lu_store_ = std::move(other.lu_store_);
+            is_computed_ = ready;
+        }
+        return *this;
+    }
 
     template <typename Mat_>
     BandLUBase(Mat_&& mat) : lu_store_(std::forward<Mat_>(mat)) {
-        static_assert(
-            std::is_same<util::remove_cvref_t<Mat_>, matrix_type>::value,
-            "Matrix type mismatch");
-        this->cast().compute_impl();
-        is_computed_ = true;
+        factor();
     }
 
+    // Replace any previous factors. A failed computation can be retried.
     template <typename Mat_>
     void compute(Mat_&& mat) {
         static_assert(
             std::is_same<util::remove_cvref_t<Mat_>, matrix_type>::value,
             "Matrix type mismatch");
-        if (!is_computed_) {
-            lu_store_ = std::forward<Mat_>(mat);
-            this->cast().compute_impl();
-            is_computed_ = true;
-        }
+        is_computed_ = false;
+        lu_store_ = std::forward<Mat_>(mat);
+        factor();
     }
 
     template <typename Vec>
@@ -50,11 +72,29 @@ class BandLUBase : public util::CRTP<Solver<Matrix>> {
 
     template <typename Iter>
     void solve_in_place(Iter&& iter) const {
+        if (!is_computed_) {
+            throw std::logic_error("BandLU requires a computed factorization");
+        }
         this->cast().solve_in_place_impl(iter);
     }
 
+   private:
+    bool take_readiness() noexcept {
+        const bool ready = is_computed_;
+        is_computed_ = false;
+        return ready;
+    }
+
+    void factor() {
+        if (lu_store_.dim() == 0) {
+            throw std::invalid_argument("BandLU requires a nonempty matrix");
+        }
+        this->cast().compute_impl();
+        is_computed_ = true;
+    }
+
    protected:
-    bool is_computed_;
+    bool is_computed_ = false;
     matrix_type lu_store_;
 
     // Get the type of parameter in array subscript operator of given type U. It
