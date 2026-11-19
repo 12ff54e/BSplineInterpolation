@@ -18,8 +18,11 @@ void check_allocation(Assertion& assertion) {
     std::vector<T*> blocks;
     for (int i = 0; i < 32; ++i) { blocks.push_back(allocator.allocate(1)); }
     for (auto* block : blocks) {
+        allocator.construct(block, Wide{'x'});
+        assertion(block->byte == 'x');
         assertion(reinterpret_cast<std::uintptr_t>(block) % alignof(T) == 0,
                   "The default allocator must honor over-aligned values");
+        allocator.destroy(block);
         allocator.deallocate(block, 1);
     }
     bool rejected = false;
