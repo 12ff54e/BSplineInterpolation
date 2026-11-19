@@ -9,6 +9,7 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <sstream>
 #include <vector>
 
 #ifndef _MSC_VER
@@ -197,9 +198,7 @@ void check_3d_proxies(Assertion& assertion, T amplitude = T(1)) {
                  std::make_pair(U(0), U(1)), std::make_pair(U(0), U(1)),
                  std::make_pair(U(0), U(1))),
         values, assertion);
-    if (O != 0) {
-        // Nonuniform nonperiodic order-zero interpolation is a known separate
-        // constructor issue; raw-spline tests cover that geometry instead.
+    {
         const std::array<U, 9> x{{U(0), U(.05), U(.17), U(.30), U(.44), U(.63),
                                   U(.75), U(.89), U(1)}};
         const std::array<U, 7> y{
@@ -247,6 +246,19 @@ void check_geometry_lifecycle(Assertion& assertion) {
     assertion(inferred_field.range(0) == direct.range(0) &&
                   std::abs(inferred_field(1.5) - direct(1.5)) < 1e-12,
               "Both 1D constructors infer the same period");
+    std::istringstream streamed("0 0.25 1 2 4");
+    using Iter = std::istream_iterator<double>;
+    const Geometry streamed_geometry(values.size(),
+                                     std::make_pair(Iter(streamed), Iter{}));
+    const auto streamed_field =
+        streamed_geometry.interpolate(intp::util::get_range(values));
+    assertion(std::abs(streamed_field(.25) - values[1]) < 1e-12,
+              "Input-iterator coordinates are consumed exactly once");
+    std::istringstream streamed_values("0 1 4 9 16");
+    const intp::InterpolationFunction1D<3> unit_grid(
+        std::make_pair(Iter(streamed_values), Iter{}));
+    assertion(std::abs(unit_grid(1.5) - 2.25) < 1e-12,
+              "A streamed value range determines its own grid length");
     const Geometry original(values.size(), range);
     Geometry copy(original);
     auto result = copy.interpolate(intp::util::get_range(values));

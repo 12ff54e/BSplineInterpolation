@@ -111,6 +111,7 @@ class InterpolationFunction {
         MeshDimension<dim> mesh_dimension,
         std::pair<Ts, Ts>... x_ranges)
         : spline_(periodicity) {
+        static_assert(sizeof...(Ts) == dim, "Supply a range for each axis");
         // load knots into spline
         create_knots_(util::make_index_sequence_for<Ts...>{},
                       std::move(mesh_dimension), input_coords, x_ranges...);
@@ -309,15 +310,20 @@ class InterpolationFunction {
     template <typename HintType = coord_type>
     INTP_ALWAYS_INLINE size_type get_hint_for_spline(size_type dim_ind,
                                                      coord_type c) const {
-        return uniform_[dim_ind] && !periodicity(dim_ind)
-                   ? std::min(spline_.knots_num(dim_ind) - order - 2,
-                              static_cast<size_type>(std::ceil(std::max(
-                                  HintType{0.},
-                                  (c - range(dim_ind).first) / dx_[dim_ind] -
-                                      (HintType{.5} *
-                                       static_cast<coord_type>(order + 1))))) +
-                                  order)
-                   : order;
+        if (!uniform_[dim_ind] || periodicity(dim_ind) ||
+            spline_.knots_num(dim_ind) == 0) {
+            return order;
+        }
+        const auto last = spline_.knots_num(dim_ind) - order - 2;
+        const auto offset = std::ceil(
+            std::max(HintType{0.},
+                     (c - range(dim_ind).first) / dx_[dim_ind] -
+                         HintType{.5} * static_cast<coord_type>(order + 1)));
+        // Bound extrapolation before converting a floating-point hint to
+        // size_t.
+        return offset >= static_cast<HintType>(last - order)
+                   ? last
+                   : static_cast<size_type>(offset) + order;
     }
 
     template <size_type... di>
@@ -351,6 +357,20 @@ class InterpolationFunction {
                                 static_cast<size_type>(d[di]))...};
     }
 
+    size_type coordinate_count_(
+        size_type dim_ind,
+        const MeshDimension<dim>& mesh_dimension) const {
+        auto n = mesh_dimension.dim_size(dim_ind);
+#ifdef INTP_PERIODIC_NO_DUMMY_POINT
+        if (periodicity(dim_ind)) { ++n; }
+#endif
+        if (n < 2 || (periodicity(dim_ind) ? n - 1 <= order / 2 : n <= order)) {
+            throw std::invalid_argument(
+                "Too few samples for interpolation order");
+        }
+        return n;
+    }
+
     // overload for uniform knots
     template <typename T_>
     typename std::enable_if<std::is_arithmetic<T_>::value>::type
@@ -360,11 +380,10 @@ class InterpolationFunction {
                         std::pair<T_, T_> x_range) {
         uniform_[dim_ind] = true;
         const auto periodic = periodicity(dim_ind);
-        const size_type n = mesh_dimension.dim_size(dim_ind)
-#ifdef INTP_PERIODIC_NO_DUMMY_POINT
-                            + (periodic ? 1 : 0)
-#endif
-            ;
+        const size_type n = coordinate_count_(dim_ind, mesh_dimension);
+        if (!(x_range.first < x_range.second)) {
+            throw std::invalid_argument("Interpolation range must increase");
+        }
         dx_[dim_ind] =
             (x_range.second - x_range.first) / static_cast<coord_type>(n - 1);
 
@@ -408,83 +427,57 @@ class InterpolationFunction {
         uniform_[dim_ind] = false;
         const auto periodic = periodicity(dim_ind);
 
-        const size_type n{static_cast<size_type>(
-            std::distance(x_range.first, x_range.second))};
-#ifdef INTP_PERIODIC_NO_DUMMY_POINT
-        INTP_ASSERT(n == mesh_dimension.dim_size(dim_ind) + (periodic ? 1 : 0),
-                    std::string("Inconsistency between knot number and "
-                                "interpolated value number at dimension ") +
-                        std::to_string(dim_ind));
-#else
-        INTP_ASSERT(n == mesh_dimension.dim_size(dim_ind),
-                    std::string("Inconsistency between knot number and "
-                                "interpolated value number at dimension ") +
-                        std::to_string(dim_ind));
-#endif
-#ifndef INTP_ENABLE_ASSERT
-        // suppress unused parameter warning
-        (void)mesh_dimension;
-#endif
+        auto& input_coord = input_coords[dim_ind];
+        // Materialize a single-pass range exactly once.
+        input_coord.assign(x_range.first, x_range.second);
+        const size_type n = input_coord.size();
+        if (n != coordinate_count_(dim_ind, mesh_dimension)) {
+            throw std::invalid_argument(
+                "Coordinate count differs from interpolation mesh dimension");
+        }
+        for (size_type i = 1; i < n; ++i) {
+            if (!(input_coord[i] > input_coord[i - 1])) {
+                throw std::invalid_argument(
+                    "Interpolation coordinates must be strictly increasing");
+            }
+        }
         typename spline_type::KnotContainer xs(
             periodic ? n + 2 * order + (1 - order % 2) : n + order + 1);
 
-        auto& input_coord = input_coords[dim_ind];
-        input_coord.reserve(n);
-        // The x_range may be given by input iterators, which can not be
-        // multi-passed.
         if (periodic) {
-            // In periodic case, the knots are data points, shifted by half
-            // of local grid size if spline order is odd.
-
-            auto iter = x_range.first;
-            input_coord.push_back(*iter);
-            for (size_type i = order + 1; i < order + n; ++i) {
-                coord_type present = *(++iter);
-                xs[i] = order % 2 == 0 ? .5 * (input_coord.back() + present)
-                                       : present;
-                input_coord.push_back(present);
+            for (size_type i = 1; i < n; ++i) {
+                xs[order + i] =
+                    order % 2 == 0
+                        ? coord_type{.5} * (input_coord[i - 1] + input_coord[i])
+                        : input_coord[i];
             }
-            coord_type period = input_coord.back() - input_coord.front();
-            for (size_type i = 0; i < order + 1; ++i) {
-                xs[i] = xs[n + i - 1] - period;
-                xs[xs.size() - i - 1] = xs[xs.size() - i - n] + period;
+            const auto period = input_coord.back() - input_coord.front();
+            for (size_type i = order + 1; i > 0; --i) {
+                xs[i - 1] = xs[i - 1 + n - 1] - period;
             }
+            for (size_type i = order + n; i < xs.size(); ++i) {
+                xs[i] = xs[i - (n - 1)] + period;
+            }
+        } else if (order == 0) {
+            xs.front() = input_coord.front();
+            for (size_type i = 1; i < n; ++i) {
+                xs[i] = coord_type{.5} * (input_coord[i - 1] + input_coord[i]);
+            }
+            xs.back() = input_coord.back();
         } else {
-            // In aperiodic case, the internal knots are moving average of
-            // data points with windows size equal to spline order.
-
-            auto it = x_range.first;
-            auto l_knot = *it;
-            // fill leftmost *order+1* identical knots
-            for (size_type i = 0; i < order + 1; ++i) { xs[i] = l_knot; }
-            // first knot is same as first input coordinate
-            input_coord.emplace_back(l_knot);
-            // Every knot in middle is average of *order* input
-            // coordinates. This var is to track the sum of a moving window
-            // with width *order*.
+            // The internal knots are moving averages of 'order' samples.
+            std::fill_n(xs.begin(), order + 1, input_coord.front());
             coord_type window_sum{};
             for (size_type i = 1; i < order; ++i) {
-                input_coord.emplace_back(*(++it));
                 window_sum += input_coord[i];
             }
             for (size_type i = order + 1; i < n; ++i) {
-                input_coord.emplace_back(*(++it));
                 window_sum += input_coord[i - 1];
                 xs[i] = window_sum / static_cast<coord_type>(order);
                 window_sum -= input_coord[i - order];
             }
-            auto r_knot = *(++it);
-            // fill rightmost *order+1* identical knots
-            for (size_type i = n; i < n + order + 1; ++i) { xs[i] = r_knot; }
-            // last knot is same as last input coordinate
-            input_coord.emplace_back(r_knot);
-        }
-        // check whether input coordinates is monotonic
-        for (std::size_t i = 0; i < input_coord.size() - 1; ++i) {
-            INTP_ASSERT(input_coord[i + 1] > input_coord[i],
-                        std::string("Given coordinate is not monotonically "
-                                    "increasing at dimension ") +
-                            std::to_string(dim_ind));
+            std::fill(xs.begin() + static_cast<diff_type>(n), xs.end(),
+                      input_coord.back());
         }
 
         INTP_LOG_TRACE_LAZY([&](std::ostream& out) {
@@ -537,23 +530,16 @@ class InterpolationFunction1D
    private:
     using base = InterpolationFunction<T, size_t{1}, O, U>;
 
+    InterpolationFunction1D(const Mesh<T, 1>& values, bool periodic)
+        : base({{periodic}},
+               values,
+               detail::unit_grid_range<U>(values.size(), periodic)) {}
+
    public:
     template <typename InputIter>
     InterpolationFunction1D(std::pair<InputIter, InputIter> f_range,
                             bool periodicity = false)
-        : InterpolationFunction1D(
-              std::make_pair(typename base::coord_type{},
-                             static_cast<typename base::coord_type>(
-                                 f_range.second - f_range.first
-#ifdef INTP_PERIODIC_NO_DUMMY_POINT
-                                 - (periodicity ? 0 : 1)
-#else
-                                 - 1
-#endif
-                                     )),
-              f_range,
-              periodicity) {
-    }
+        : InterpolationFunction1D(Mesh<T, 1>(f_range), periodicity) {}
 
     template <typename C1, typename C2, typename InputIter>
     InterpolationFunction1D(std::pair<C1, C2> x_range,
