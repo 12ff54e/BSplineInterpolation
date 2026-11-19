@@ -63,6 +63,14 @@ class BandLUBase : public util::CRTP<Solver<Matrix>> {
         factor();
     }
 
+    // Immutable packed LU factors, valid until this solver is replaced.
+    const matrix_type& factors() const {
+        if (!is_computed_) {
+            throw std::logic_error("BandLU requires a computed factorization");
+        }
+        return lu_store_;
+    }
+
     template <typename Vec>
     util::remove_cvref_t<Vec> solve(Vec&& vec) const {
         util::remove_cvref_t<Vec> vec_tmp(std::forward<Vec>(vec));

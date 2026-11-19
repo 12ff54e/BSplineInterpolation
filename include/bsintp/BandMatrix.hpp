@@ -68,6 +68,9 @@ class BandMatrix {
 
     // properties
 
+    // n columns of (p + q + 1) band entries, with the diagonal at offset q.
+    const val_type* band_data() const noexcept { return bands_.data(); }
+
     size_type dim() const noexcept { return n_; }
 
     size_type lower_band_width() const noexcept { return p_; }
@@ -162,6 +165,15 @@ class ExtendedBandMatrix : public BandMatrix<T, Alloc> {
         std::is_nothrow_move_assignable<base_type>::value &&
         std::is_nothrow_move_assignable<decltype(right_side_bands_)>::value) {
         return assign(std::move(other));
+    }
+
+    // The upper-right block has (n-q-1) rows of p entries. The lower-left
+    // block has (n-p-1) columns of q entries.
+    const val_type* right_corner_data() const noexcept {
+        return right_side_bands_.data();
+    }
+    const val_type* bottom_corner_data() const noexcept {
+        return bottom_side_bands_.data();
     }
 
     val_type& main_bands_val(size_type i, size_type j) {
