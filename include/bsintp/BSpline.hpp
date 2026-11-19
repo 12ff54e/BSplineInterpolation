@@ -18,6 +18,7 @@
 
 #include "Allocator.hpp"
 #include "Mesh.hpp"
+#include "detail/Basis.hpp"
 #include "util.hpp"
 
 namespace intp {
@@ -132,47 +133,8 @@ class BSpline {
                              knot_type x,
                              size_type spline_order) {
         BaseSpline base_spline{};
-        base_spline[order] = 1;
-
-        for (size_type i = 1; i <= spline_order; ++i) {
-            // Each iteration will expand buffer zone by one, from back
-            // to front.
-            const size_type idx_begin = order - i;
-            for (size_type j = 0; j <= i; ++j) {
-                const auto left_iter =
-                    seg_idx_iter - static_cast<diff_type>(i - j);
-                const auto right_iter =
-                    seg_idx_iter + static_cast<diff_type>(j + 1);
-                base_spline[idx_begin + j] =
-                    (j == 0 ? 0
-                            : base_spline[idx_begin + j] * (x - *left_iter) /
-                                  (*(right_iter - 1) - *left_iter)) +
-                    (idx_begin + j == order
-                         ? 0
-                         : base_spline[idx_begin + j + 1] * (*right_iter - x) /
-                               (*right_iter - *(left_iter + 1)));
-            }
-        }
-
-        // derivative needs (order - spline_order) iteration
-        for (size_type i = spline_order + 1; i <= order; ++i) {
-            const size_type idx_begin = order - i;
-            for (size_type j = 0; j <= i; ++j) {
-                const auto left_iter =
-                    seg_idx_iter - static_cast<diff_type>(i - j);
-                const auto right_iter =
-                    seg_idx_iter + static_cast<diff_type>(j + 1);
-                base_spline[idx_begin + j] =
-                    static_cast<knot_type>(i) *
-                    ((j == 0 ? knot_type{}
-                             : base_spline[idx_begin + j] /
-                                   (*(right_iter - 1) - *left_iter)) -
-                     (idx_begin + j == order
-                          ? knot_type{}
-                          : base_spline[idx_begin + j + 1] /
-                                (*right_iter - *(left_iter + 1))));
-            }
-        }
+        detail::basis_weights<order>(seg_idx_iter, x, spline_order,
+                                     &base_spline[0]);
         return base_spline;
     }
 
