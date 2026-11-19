@@ -362,7 +362,7 @@ class BSpline {
         std::is_nothrow_move_assignable<poly_type>::value &&
         std::is_nothrow_move_assignable<DimArray<KnotContainer>>::value &&
         std::is_nothrow_copy_assignable<DimArray<knot_type>>::value &&
-        std::is_nothrow_copy_assignable<
+        std::is_nothrow_move_assignable<
             DimArray<std::pair<knot_type, knot_type>>>::value) {
         if (this == &source) { return *this; }
         using Traits =
@@ -386,15 +386,25 @@ class BSpline {
             control_points_ = std::move(source.control_points_);
             poly_coefs_ = std::move(source.poly_coefs_);
         }
-        install_geometry(source, std::move(source.knots_));
+        install_geometry(std::move(source), std::move(source.knots_));
         return *this;
+    }
+
+    template <typename C>
+    typename std::enable_if<
+        std::is_same<typename std::decay<C>::type, KnotContainer>::value,
+        void>::type
+    load_knots(size_type d, C&& knots) {
+        load_knots(d, std::forward<C>(knots), false);
     }
 
     // Generated even-periodic interpolation grids carry one extra right knot.
     // With controls present their compact extent disambiguates both formats.
-    void load_knots(size_type d,
-                    KnotContainer knots,
-                    bool extra_periodic_knot = false) {
+    template <typename C>
+    typename std::enable_if<
+        std::is_same<typename std::decay<C>::type, KnotContainer>::value,
+        void>::type
+    load_knots(size_type d, C&& knots, bool extra_periodic_knot) {
         if (d >= dim) { throw std::out_of_range("Invalid B-spline axis"); }
         if (control_points_.size() == 0 && has_polynomial()) {
             throw std::logic_error(
@@ -415,8 +425,11 @@ class BSpline {
                 throw std::invalid_argument("Inconsistent periodic knot count");
             }
         }
+        // Stage after validation so a rejected update also preserves an
+        // rvalue argument for the caller to retry.
+        KnotContainer next(std::forward<C>(knots));
+        knots_[d] = std::move(next);
         poly_coefs_.clear();
-        knots_[d] = std::move(knots);
         set_knot_extent(d, count);
         uniform_[d] = false;
         knot_spacing_inv_[d] = knot_type{};
@@ -986,26 +999,20 @@ class BSpline {
     }
 
     void install_controls(control_point_type&& controls) {
-        using Traits =
-            std::allocator_traits<typename control_point_type::allocator_type>;
-        if (!Traits::propagate_on_container_move_assignment::value &&
-            control_points_.get_allocator() != controls.get_allocator()) {
-            control_point_type staged(size_type{},
-                                      control_points_.get_allocator());
-            staged = std::move(controls);
-            control_points_ = std::move(staged);
-        } else {
-            control_points_ = std::move(controls);
-        }
+        // A move into the target allocator can allocate and transfer elements.
+        // Stage it so a throwing transfer cannot partially replace live data.
+        control_point_type staged(size_type{}, control_points_.get_allocator());
+        staged = std::move(controls);
+        control_points_ = std::move(staged);
     }
 
-    void install_geometry(const BSpline& source,
-                          DimArray<KnotContainer>&& knots) {
+    template <typename Source>
+    void install_geometry(Source&& source, DimArray<KnotContainer>&& knots) {
         knots_ = std::move(knots);
         periodicity_ = source.periodicity_;
         uniform_ = source.uniform_;
         knot_spacing_inv_ = source.knot_spacing_inv_;
-        range_ = source.range_;
+        range_ = std::forward<Source>(source).range_;
         knot_extents_ = source.knot_extents_;
     }
 

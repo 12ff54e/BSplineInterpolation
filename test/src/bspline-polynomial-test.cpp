@@ -247,7 +247,9 @@ void check_staged_geometry(Assertion& assertion) {
     } catch (const std::logic_error&) { rejected = true; }
     assertion(rejected, "Empty splines must reject value evaluation");
     // Both geometry-first and controls-first incremental construction work.
-    staged.load_knots(0, knots);
+    void (S::*load_axis)(std::size_t, S::KnotContainer&) =
+        &S::template load_knots<S::KnotContainer&>;
+    (staged.*load_axis)(0, knots);
     check_close(staged.pre_calc_coef({{{x[0], 2}}})(reference), reference(x),
                 assertion);
     staged.load_ctrlPts(controls);
@@ -271,11 +273,19 @@ void check_staged_geometry(Assertion& assertion) {
     partial.generate_polynomial_form();
     rejected = false;
     try {
-        partial.load_knots(0, {});
+        partial.load_knots(0, S::KnotContainer{});
     } catch (const std::invalid_argument&) { rejected = true; }
     assertion(rejected && partial.has_polynomial(),
               "Invalid knot loads must preserve coefficients");
     partial.release_control_points();
+    auto replacement = knots;
+    rejected = false;
+    try {
+        partial.load_knots(0, std::move(replacement));
+    } catch (const std::logic_error&) { rejected = true; }
+    assertion(rejected && replacement == knots,
+              "Rejected replacement must leave the supplied knots available "
+              "for retry");
     rejected = false;
     try {
         partial.load_ctrlPts(S::ControlPointContainer(2));
@@ -290,7 +300,7 @@ void check_staged_geometry(Assertion& assertion) {
     check_close(partial(x), reference(x), assertion);
     using Constant = intp::BSpline<double, 1, 0>;
     Constant c;
-    c.load_knots(0, {0., 1.});
+    c.load_knots(0, Constant::KnotContainer{0., 1.});
     c.set_uniform(0);
     assertion(c.knot_spacing_inv(0) == 1.,
               "A single span has a finite uniform spacing");
