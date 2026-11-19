@@ -12,7 +12,7 @@ namespace intp {
 namespace cuda {
 namespace detail {
 
-template <typename View, typename U, typename T>
+template <bool Derivatives, typename View, typename U, typename T>
 __global__ void evaluate_batch_kernel(View view,
                                       const U* coordinates,
                                       const std::size_t* orders,
@@ -24,8 +24,11 @@ __global__ void evaluate_batch_kernel(View view,
     const auto stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
     for (;;) {
         const auto offset = i * View::dimensions;
-        output[i] = view.derivative(coordinates + offset,
-                                    orders ? orders + offset : nullptr);
+        if constexpr (Derivatives) {
+            output[i] = view.derivative(coordinates + offset, orders + offset);
+        } else {
+            output[i] = view.value(coordinates + offset);
+        }
         if (count - i <= stride) { return; }
         i += stride;
     }
@@ -55,8 +58,13 @@ cudaError_t launch_batch(View view,
     const auto needed = 1 + (count - 1) / threads;
     const unsigned blocks =
         static_cast<unsigned>(needed < 65535 ? needed : 65535);
-    evaluate_batch_kernel<<<blocks, threads, 0, stream>>>(
-        view, coordinates, orders, output, count);
+    if (orders) {
+        evaluate_batch_kernel<true><<<blocks, threads, 0, stream>>>(
+            view, coordinates, orders, output, count);
+    } else {
+        evaluate_batch_kernel<false><<<blocks, threads, 0, stream>>>(
+            view, coordinates, nullptr, output, count);
+    }
     return cudaGetLastError();
 }
 
