@@ -12,8 +12,8 @@ namespace intp {
 namespace cuda {
 namespace detail {
 
-template <typename T, std::size_t D, std::size_t O, typename U>
-__global__ void evaluate_batch_kernel(SplineView<T, D, O, U> view,
+template <typename View, typename U, typename T>
+__global__ void evaluate_batch_kernel(View view,
                                       const U* coordinates,
                                       const std::size_t* orders,
                                       T* output,
@@ -23,7 +23,7 @@ __global__ void evaluate_batch_kernel(SplineView<T, D, O, U> view,
     if (i >= count) { return; }
     const auto stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
     for (;;) {
-        const auto offset = i * D;
+        const auto offset = i * View::dimensions;
         output[i] = view.derivative(coordinates + offset,
                                     orders ? orders + offset : nullptr);
         if (count - i <= stride) { return; }
@@ -31,16 +31,17 @@ __global__ void evaluate_batch_kernel(SplineView<T, D, O, U> view,
     }
 }
 
-template <typename T, std::size_t D, std::size_t O, typename U>
-cudaError_t launch_batch(SplineView<T, D, O, U> view,
+template <typename View, typename U, typename T>
+cudaError_t launch_batch(View view,
                          const U* coordinates,
                          const std::size_t* orders,
                          T* output,
                          std::size_t count,
                          cudaStream_t stream) {
     if (!count) { return cudaSuccess; }
+    constexpr auto D = View::dimensions;
     const auto max_size = std::numeric_limits<std::size_t>::max();
-    if (!coordinates || !output || !view.controls ||
+    if (!coordinates || !output || !view.data() ||
         count > max_size / D / sizeof(U) || count > max_size / sizeof(T) ||
         (orders && count > max_size / D / sizeof(std::size_t))) {
         return cudaErrorInvalidValue;

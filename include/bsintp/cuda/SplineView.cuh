@@ -22,6 +22,43 @@ struct AxisView {
     bool periodic;
 };
 
+namespace detail {
+
+template <std::size_t O, typename U>
+INTP_DETAIL_HOST_DEVICE std::size_t find_span(const AxisView<U>& axis, U x) {
+    // The interior search excludes repeated end knots. At an internal
+    // knot upper_bound selects the right-hand span; extrapolation uses
+    // the nearest end span. Control counts exclude any periodic padding.
+    std::size_t lo = O + 1;
+    std::size_t hi = axis.control_count + (axis.periodic ? O : 0);
+    while (lo < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        if (x < axis.knots[mid]) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return lo - 1;
+}
+
+template <typename U, std::size_t D>
+INTP_DETAIL_HOST_DEVICE EvaluationStatus
+check_coordinates(const AxisView<U> (&axes)[D], const U* coordinates) {
+    for (std::size_t d = 0; d < D; ++d) {
+        const U x = coordinates[d];
+        if (!std::isfinite(x)) {
+            return EvaluationStatus::nonfinite_coordinate;
+        }
+        if (!axes[d].periodic && (x < axes[d].lower || x > axes[d].upper)) {
+            return EvaluationStatus::out_of_range;
+        }
+    }
+    return EvaluationStatus::success;
+}
+
+}  // namespace detail
+
 // Borrowed compact controls and full knot vectors in the caller's address
 // space. Strides count control elements. The owner keeps every buffer alive
 // until all evaluations complete. Caller-built views require valid geometry,
@@ -31,6 +68,9 @@ struct AxisView {
 template <typename T, std::size_t D, std::size_t O, typename U = double>
 struct SplineView {
     static_assert(D > 0, "A spline needs at least one axis");
+    static constexpr std::size_t dimensions = D;
+    INTP_DETAIL_HOST_DEVICE const T* data() const { return controls; }
+
     const T* controls;
     AxisView<U> axes[D];
 
@@ -52,7 +92,7 @@ struct SplineView {
                             ? intp::detail::wrap_periodic(
                                   coordinates[d], axis.lower, axis.upper)
                             : coordinates[d];
-            const auto span = find_span(axis, x);
+            const auto span = detail::find_span<O>(axis, x);
             intp::detail::basis_weights<O>(
                 axis.knots + span, x, O - (orders ? orders[d] : 0), weights[d]);
             for (std::size_t j = 0; j <= O; ++j) {
@@ -76,39 +116,13 @@ struct SplineView {
     derivative_at(const U* coordinates,
                   const std::size_t* orders,
                   T& output) const {
-        for (std::size_t d = 0; d < D; ++d) {
-            const U x = coordinates[d];
-            if (!std::isfinite(x)) {
-                return EvaluationStatus::nonfinite_coordinate;
-            }
-            if (!axes[d].periodic && (x < axes[d].lower || x > axes[d].upper)) {
-                return EvaluationStatus::out_of_range;
-            }
-        }
+        const auto status = detail::check_coordinates(axes, coordinates);
+        if (status != EvaluationStatus::success) { return status; }
         output = derivative(coordinates, orders);
         return EvaluationStatus::success;
     }
 
    private:
-    INTP_DETAIL_HOST_DEVICE static std::size_t find_span(
-        const AxisView<U>& axis,
-        U x) {
-        // The interior search excludes repeated end knots. At an internal
-        // knot upper_bound selects the right-hand span; extrapolation uses
-        // the nearest end span. Control counts exclude any periodic padding.
-        std::size_t lo = O + 1;
-        std::size_t hi = axis.control_count + (axis.periodic ? O : 0);
-        while (lo < hi) {
-            const auto mid = lo + (hi - lo) / 2;
-            if (x < axis.knots[mid]) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        return lo - 1;
-    }
-
     template <std::size_t d>
     INTP_DETAIL_HOST_DEVICE void accumulate(
         const U (&weights)[D][O + 1],

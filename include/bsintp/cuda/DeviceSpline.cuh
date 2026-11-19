@@ -56,9 +56,43 @@ DeviceBuffer<V> allocate_device_buffer(std::size_t bytes) {
     return result;
 }
 
+template <typename T, std::size_t D, std::size_t O, typename U>
+AxisView<U> describe_axis(const BSpline<T, D, O, U>& spline,
+                          std::size_t d,
+                          std::size_t count,
+                          std::size_t stride) {
+    const auto knots = spline.knots_num(d);
+    const auto periodic = spline.periodicity(d);
+    const auto padding = periodic ? 2 * O + 1 : O + 1;
+    if (!count || (!periodic && count <= O) || knots < count ||
+        (knots - count != padding &&
+         !(periodic && O % 2 == 0 && knots - count == padding + 1))) {
+        throw std::invalid_argument("CUDA spline knot/control shape mismatch");
+    }
+    const auto first = spline.knots_begin(d);
+    for (auto it = first; it != spline.knots_end(d); ++it) {
+        if (!std::isfinite(*it) || (it != first && *it < *(it - 1))) {
+            throw std::invalid_argument(
+                "CUDA spline knots must be finite and ordered");
+        }
+    }
+    const auto& bounds = spline.range(d);
+    const auto end = periodic ? count + O : count;
+    if (bounds.first != first[O] || bounds.second != first[end] ||
+        !(first[O] < first[O + 1]) || !(first[end - 1] < first[end]) ||
+        (periodic && !std::isfinite(bounds.second - bounds.first))) {
+        throw std::invalid_argument("Invalid CUDA spline axis range");
+    }
+    return {nullptr,      knots,         count,   stride,
+            bounds.first, bounds.second, periodic};
+}
+
 }  // namespace detail
 
-// A synchronous snapshot on the current CUDA device. Finish kernels borrowing
+template <typename T, std::size_t D, std::size_t O, typename U>
+class PendingSplineUpload;
+
+// An owning snapshot on the current CUDA device. Finish kernels borrowing
 // its views before replacing or destroying it. Moving transfers those views'
 // storage to the new owner.
 template <typename T, std::size_t D, std::size_t O, typename U = double>
@@ -91,6 +125,30 @@ class DeviceSpline {
 
     // A failed upload preserves the previous snapshot and borrowed views.
     void upload(const spline_type& spline) {
+        DeviceSpline next = allocate_snapshot(spline);
+        const auto& controls = spline.control_points();
+        detail::check_cuda(
+            cudaMemcpy(next.controls_.get(), controls.data(),
+                       controls.size() * sizeof(T), cudaMemcpyHostToDevice),
+            "Uploading CUDA spline controls");
+        U* dest = next.knots_.get();
+        for (std::size_t d = 0; d < D; ++d) {
+            const auto count = next.view_.axes[d].knot_count;
+            detail::check_cuda(
+                cudaMemcpy(dest, &*spline.knots_begin(d), count * sizeof(U),
+                           cudaMemcpyHostToDevice),
+                "Uploading CUDA spline knots");
+            dest += count;
+        }
+        detail::check_cuda(cudaStreamSynchronize(nullptr),
+                           "Completing CUDA spline upload");
+        *this = std::move(next);
+    }
+
+   private:
+    friend class PendingSplineUpload<T, D, O, U>;
+
+    static DeviceSpline allocate_snapshot(const spline_type& spline) {
 #ifdef INTP_CELL_LAYOUT
         (void)spline;
         throw std::invalid_argument("CUDA upload requires row-layout controls");
@@ -104,7 +162,8 @@ class DeviceSpline {
         std::size_t knot_count = 0;
         for (std::size_t d = D; d-- > 0;) {
             auto& axis = next.view_.axes[d];
-            axis = describe_axis(spline, d, control_count);
+            axis = detail::describe_axis(spline, d, controls.dim_size(d),
+                                         control_count);
             control_count =
                 detail::checked_product(control_count, axis.control_count);
             if (axis.knot_count >
@@ -122,58 +181,14 @@ class DeviceSpline {
         next.controls_ = detail::allocate_device_buffer<T>(control_bytes);
         next.knots_ = detail::allocate_device_buffer<U>(knot_bytes);
 
-        detail::check_cuda(cudaMemcpy(next.controls_.get(), controls.data(),
-                                      control_bytes, cudaMemcpyHostToDevice),
-                           "Uploading CUDA spline controls");
         next.view_.controls = next.controls_.get();
         U* dest = next.knots_.get();
-        for (std::size_t d = 0; d < D; ++d) {
-            auto& axis = next.view_.axes[d];
-            detail::check_cuda(
-                cudaMemcpy(dest, &*spline.knots_begin(d),
-                           axis.knot_count * sizeof(U), cudaMemcpyHostToDevice),
-                "Uploading CUDA spline knots");
+        for (auto& axis : next.view_.axes) {
             axis.knots = dest;
             dest += axis.knot_count;
         }
-        // Pageable host transfers can return after staging. A successful
-        // upload makes this snapshot ready even on independent CUDA streams.
-        detail::check_cuda(cudaStreamSynchronize(nullptr),
-                           "Completing CUDA spline upload");
-        *this = std::move(next);
+        return next;
 #endif
-    }
-
-   private:
-    static AxisView<U> describe_axis(const spline_type& spline,
-                                     std::size_t d,
-                                     std::size_t stride) {
-        const auto count = spline.control_points().dim_size(d);
-        const auto knots = spline.knots_num(d);
-        const auto periodic = spline.periodicity(d);
-        const auto padding = periodic ? 2 * O + 1 : O + 1;
-        if (!count || (!periodic && count <= O) || knots < count ||
-            (knots - count != padding &&
-             !(periodic && O % 2 == 0 && knots - count == padding + 1))) {
-            throw std::invalid_argument(
-                "CUDA spline knot/control shape mismatch");
-        }
-        const auto first = spline.knots_begin(d);
-        for (auto it = first; it != spline.knots_end(d); ++it) {
-            if (!std::isfinite(*it) || (it != first && *it < *(it - 1))) {
-                throw std::invalid_argument(
-                    "CUDA spline knots must be finite and ordered");
-            }
-        }
-        const auto& bounds = spline.range(d);
-        const auto end = periodic ? count + O : count;
-        if (bounds.first != first[O] || bounds.second != first[end] ||
-            !(first[O] < first[O + 1]) || !(first[end - 1] < first[end]) ||
-            (periodic && !std::isfinite(bounds.second - bounds.first))) {
-            throw std::invalid_argument("Invalid CUDA spline axis range");
-        }
-        return {nullptr,      knots,         count,   stride,
-                bounds.first, bounds.second, periodic};
     }
 
     detail::DeviceBuffer<T> controls_;
