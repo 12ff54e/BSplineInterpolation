@@ -45,7 +45,7 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The CPU suite has 51 regular tests and four speed tests. Focused labels
+The CPU suite has 53 regular tests and four speed tests. Focused labels
 include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`,
 `intp-logger`, and `intp-proxy`. Proxy checks cover both layouts and periodic
 endpoint conventions, strict C++11, template-created proxies, mixed derivatives,
@@ -54,8 +54,8 @@ C++11, multiple translation units, inline and separate compilation, three
 compile-time logging thresholds, and the library adapter's switch, include-order,
 assertion, and sink contracts.
 The assertion tests cover six settings with `NDEBUG` both defined and absent.
-Allocator tests cover both layouts, serial and parallel execution, and both
-allocator propagation policies. Check `test/CMakeLists.txt` when adding or
+Allocator tests cover both layouts, serial and parallel execution, and copy
+and move propagation policies. Check `test/CMakeLists.txt` when adding or
 changing coverage. Allow several minutes for the row polynomial/proxy test
 in Debug with sanitizers.
 
