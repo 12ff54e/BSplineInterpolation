@@ -127,7 +127,7 @@ foreach(layout cell row)
 endforeach()
 
 # Assertion settings must work independently of build type and NDEBUG.
-foreach(mode disabled enabled zero debug trace)
+foreach(mode disabled enabled zero legacy debug trace)
     string(TOUPPER "${mode}" mode_upper)
     foreach(ndebug off on)
         set(test assertion-${mode}-ndebug-${ndebug}-test)

@@ -7,7 +7,9 @@
 #define INTP_DEBUG
 #endif
 
-#if defined(INTP_DEBUG) && !defined(INTP_ENABLE_ASSERT)
+// INTP_ENABLE_ASSERTION is the deprecated 2.x spelling.
+#if (defined(INTP_DEBUG) || defined(INTP_ENABLE_ASSERTION)) && \
+    !defined(INTP_ENABLE_ASSERT)
 #define INTP_ENABLE_ASSERT
 #endif
 
