@@ -491,6 +491,20 @@ void check_float_periodic_seam() {
     }
 }
 
+void check_subnormal_span() {
+    const float d = std::numeric_limits<float>::denorm_min();
+    const std::array<float, 6> knots{{0, 0, 0, 2 * d, 2 * d, 2 * d}};
+    using Spline = intp::BSpline<float, 1, 2, float>;
+    Spline::ControlPointContainer controls(3);
+    std::fill_n(controls.data(), controls.size(), 1.f);
+    Spline spline(std::move(controls), intp::util::get_range(knots));
+    DeviceSpline<float, 1, 2, float> owner(spline);
+    Batch<float, 1, float> batch({{{d}, {0}}});
+    const auto result = batch.run(owner.view()).front();
+    check_status(result, Status::success);
+    near(result.value, 1., 0., "partition of unity on a subnormal span");
+}
+
 struct Pair {
     double x, y;
     __host__ __device__ Pair& operator+=(Pair p) {
@@ -572,6 +586,7 @@ int main() {
         check_float_periodic_seam();
         check_irregular_span_lookup();
         check_wide_linear_basis();
+        check_subnormal_span();
         check_vector_4d();
 #endif
     } catch (const std::exception& error) {

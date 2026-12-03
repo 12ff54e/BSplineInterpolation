@@ -23,6 +23,16 @@ static_assert(
 
 namespace {
 
+void check_subnormal_span(Assertion& assertion) {
+    const float d = std::numeric_limits<float>::denorm_min();
+    const std::array<float, 6> knots{{0, 0, 0, 2 * d, 2 * d, 2 * d}};
+    using Spline = intp::BSpline<float, 1, 2, float>;
+    const auto weights =
+        Spline::base_spline_value_helper(knots.data() + 2, d, 2);
+    assertion(weights[0] == .25f && weights[1] == .5f && weights[2] == .25f,
+              "Quadratic midpoint weights must sum to one on a subnormal span");
+}
+
 template <typename T>
 void check_close(const T& actual,
                  const T& expected,
@@ -422,6 +432,7 @@ void check_complex_derivatives(Assertion& assertion) {
 
 int main() {
     Assertion assertion;
+    check_subnormal_span(assertion);
     check_geometry_lifecycle(assertion);
     check_interpolation(false, assertion);
     check_interpolation(true, assertion);
