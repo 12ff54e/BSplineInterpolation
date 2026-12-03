@@ -22,16 +22,15 @@ INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
     // re-adding a distant lower bound can round an interior query across a
     // knot.
     if (x >= lower && x < upper) { return x; }
+    if (x == upper) { return lower; }
     const U period = upper - lower;
     U delta = x - lower;
-    if (!std::isfinite(delta)) {
-        // A finite query can be more than the largest finite U from the
-        // lower bound. Reduce both operands before subtracting them.
-        U left = std::fmod(lower, period);
-        U query = std::fmod(x, period);
-        if (left < U{}) { left += period; }
-        if (query < U{}) { query += period; }
-        delta = query - left;
+    // Recover the smaller operand to check if the difference lost phase.
+    const bool exact = std::fabs(x) >= std::fabs(lower) ? x - delta == lower
+                                                        : lower + delta == x;
+    if (!exact) {
+        // Each remainder has magnitude at most half the period.
+        delta = std::remainder(x, period) - std::remainder(lower, period);
     }
     const U remainder =
         delta >= U{} && delta < period ? delta : std::fmod(delta, period);

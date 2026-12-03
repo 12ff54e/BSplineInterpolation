@@ -33,6 +33,21 @@ void check_subnormal_span(Assertion& assertion) {
               "Quadratic midpoint weights must sum to one on a subnormal span");
 }
 
+void check_distant_periodic_phase(Assertion& assertion) {
+    using Spline = intp::BSpline<double, 1, 0>;
+    const std::array<double, 4> knots{{1., 2., 3., 4.}};
+    Spline::ControlPointContainer controls(3);
+    for (std::size_t i = 0; i < controls.size(); ++i) { controls(i) = i + 1.; }
+    Spline spline({{true}}, std::move(controls), intp::util::get_range(knots));
+    const double x = std::ldexp(1., 54);  // congruent to 1 modulo 3
+    for (bool polynomial : {false, true}) {
+        if (polynomial) { spline.generate_polynomial_form(); }
+        assertion(spline(Spline::DimArray<double>{{x}}) == 1. &&
+                      spline(Spline::DimArray<double>{{-x}}) == 2.,
+                  "A distant periodic query must retain its phase");
+    }
+}
+
 template <typename T>
 void check_close(const T& actual,
                  const T& expected,
@@ -433,6 +448,7 @@ void check_complex_derivatives(Assertion& assertion) {
 int main() {
     Assertion assertion;
     check_subnormal_span(assertion);
+    check_distant_periodic_phase(assertion);
     check_geometry_lifecycle(assertion);
     check_interpolation(false, assertion);
     check_interpolation(true, assertion);
