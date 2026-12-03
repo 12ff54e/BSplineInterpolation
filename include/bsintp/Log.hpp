@@ -1,7 +1,7 @@
 #ifndef INTP_LOG_HEADER
 #define INTP_LOG_HEADER
 
-#include <qzlog.hpp>
+#include "../qzlog.hpp"
 #include "Assert.hpp"
 
 namespace intp {
