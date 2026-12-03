@@ -151,7 +151,7 @@ class BSpline {
         base_poly_mat_type result{};
         for (size_type i = 0; i <= order; ++i) {
             for (size_type p = 0; p <= order; ++p) {
-                result[i][p] = matrix.coefficients[i][p];
+                result[i][p] = matrix.coefficients[i * (order + 1) + p];
             }
         }
         return result;
