@@ -108,8 +108,9 @@ foreach(layout cell row)
             CXX_STANDARD 11
             CXX_STANDARD_REQUIRED ON
             CXX_EXTENSIONS OFF)
-        target_link_libraries(${test} PRIVATE BSplineInterpolation)
+        # Exercise the direct header include path used by the MATLAB binding.
         target_include_directories(${test} PRIVATE
+            ${PROJECT_SOURCE_DIR}/include/bsintp
             ${CMAKE_CURRENT_LIST_DIR}/include)
         if(layout STREQUAL cell)
             target_compile_definitions(${test} PRIVATE INTP_CELL_LAYOUT)

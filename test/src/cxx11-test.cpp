@@ -2,8 +2,8 @@
 #undef INTP_PERIODIC_NO_DUMMY_POINT
 #endif
 
+#include <Interpolation.hpp>
 #include "Assertion.hpp"
-#include "bsintp/Interpolation.hpp"
 
 #include <algorithm>
 #include <cmath>
