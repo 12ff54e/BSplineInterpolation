@@ -499,10 +499,25 @@ void check_subnormal_span() {
     std::fill_n(controls.data(), controls.size(), 1.f);
     Spline spline(std::move(controls), intp::util::get_range(knots));
     DeviceSpline<float, 1, 2, float> owner(spline);
-    Batch<float, 1, float> batch({{{d}, {0}}});
+    const std::vector<Query<float, 1>> queries{{{d}, {0}}};
+    Batch<float, 1, float> batch(queries);
     const auto result = batch.run(owner.view()).front();
     check_status(result, Status::success);
     near(result.value, 1., 0., "partition of unity on a subnormal span");
+}
+
+void check_distant_periodic_phase() {
+    using Spline = intp::BSpline<double, 1, 0>;
+    const std::array<double, 4> knots{{1., 2., 3., 4.}};
+    Spline::ControlPointContainer controls(3);
+    for (std::size_t i = 0; i < controls.size(); ++i) { controls(i) = i + 1.; }
+    Spline spline({{true}}, std::move(controls), intp::util::get_range(knots));
+    DeviceSpline<double, 1, 0> owner(spline);
+    const double x = std::ldexp(1., 54);  // congruent to 1 modulo 3
+    Batch<double, 1> batch({{{x}, {0}}, {{-x}, {0}}});
+    const auto results = batch.run(owner.view());
+    near(results[0].value, 1., 0., "positive distant periodic query");
+    near(results[1].value, 2., 0., "negative distant periodic query");
 }
 
 struct Pair {
@@ -584,6 +599,7 @@ int main() {
         check_raw_periodic<0>();
         check_raw_periodic<2>();
         check_float_periodic_seam();
+        check_distant_periodic_phase();
         check_irregular_span_lookup();
         check_wide_linear_basis();
         check_subnormal_span();
