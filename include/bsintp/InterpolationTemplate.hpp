@@ -396,6 +396,11 @@ class InterpolationFunctionTemplate {
                                         : uniform && is_internal ? order | 1
                                                                  : order + 1;
                 for (size_type j = 0; j < s_num; ++j) {
+                    // A sample can coincide with a rounded interior knot.
+                    // Its zero end weight may lie outside the stored band.
+                    if (base_spline_vals_per_dim[d][j] == coord_type{}) {
+                        continue;
+                    }
 #if __cplusplus >= 201703L
                     const size_type row =
                         (i + shift) % mesh_dimension_.dim_size(d);
