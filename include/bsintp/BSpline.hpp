@@ -205,7 +205,7 @@ class BSpline {
     // expansion would multiply an unrepresentable width power by a derivative.
     static base_poly_mat_type cell_poly_coef(knot_const_iterator span) {
         const auto width = span[1] - span[0];
-        if (order > 1 && width > knot_type{}) {
+        if (order > 0 && width > knot_type{}) {
             const auto power = util::pow(width, order);
             if (power == knot_type{} || !std::isfinite(power)) {
                 std::array<knot_type, 2 * order + 2> normalized;
@@ -1326,9 +1326,9 @@ class BSpline {
                                                     knots_begin(Indices))...,
                              0});
         }
-        DimArray<knot_type> ts{
-            ((std::get<0>(coord_with_hints[Indices]) - knot_iters[Indices][0]) /
-             (knot_iters[Indices][1] - knot_iters[Indices][0]))...};
+        DimArray<knot_type> ts{detail::interval_ratio(
+            std::get<0>(coord_with_hints[Indices]), knot_iters[Indices][0],
+            knot_iters[Indices][1], knot_iters[Indices][0])...};
 
         DimArray<val_type> buffer{};
         DimArray<size_type> local_indices{};  // an (order+1)-radix counter
@@ -1377,11 +1377,13 @@ class BSpline {
         for (size_type d = 0; d < dim; ++d) {
             deri_order[d] = std::get<2>(coord_deri_hint_tuple[d]);
             poly_size *= order + 1 - deri_order[d];
-            const auto dx_inv =
-                knot_type{1} / (knot_iters[d][1] - knot_iters[d][0]);
+            const auto span = knot_iters[d];
+            const auto dx_inv = detail::interval_ratio(
+                knot_type{1}, knot_type{}, span[1], span[0]);
             deri_coef *= util::pow(dx_inv, deri_order[d]);
-            ts[d] = dx_inv *
-                    (std::get<0>(coord_deri_hint_tuple[d]) - knot_iters[d][0]);
+            ts[d] =
+                detail::interval_ratio(std::get<0>(coord_deri_hint_tuple[d]),
+                                       span[0], span[1], span[0]);
         }
 
         DimArray<val_type> buffer{};

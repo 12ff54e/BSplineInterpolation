@@ -48,14 +48,20 @@ void check_wide_linear_basis(Assertion& assertion) {
     controls(0) = 0.;
     controls(1) = 2.;
     Spline spline(std::move(controls), intp::util::get_range(knots));
-    for (const double t : {-1., 0., 1.}) {
-        const double x = t * b;
-        assertion(
-            spline({{{x, 1}}}) == 1. + t,
-            "Wide linear span must interpolate its endpoints and midpoint");
-        assertion(
-            std::abs(b * spline.derivative_at({{{x, 1}}}) - 1.) < 1e-14,
-            "The slope over a wide linear span must remain representable");
+    for (bool polynomial : {false, true}) {
+        if (polynomial) {
+            spline.generate_polynomial_form();
+            spline.release_control_points();
+        }
+        for (const double t : {-1., 0., 1.}) {
+            const double x = t * b;
+            assertion(
+                spline({{{x, 1}}}) == 1. + t,
+                "Wide linear span must interpolate its endpoints and midpoint");
+            assertion(
+                std::abs(b * spline.derivative_at({{{x, 1}}}) - 1.) < 1e-14,
+                "The slope over a wide linear span must remain representable");
+        }
     }
 }
 
