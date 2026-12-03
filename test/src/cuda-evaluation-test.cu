@@ -506,6 +506,27 @@ void check_subnormal_span() {
     near(result.value, 1., 0., "partition of unity on a subnormal span");
 }
 
+void check_high_order_compact() {
+    constexpr std::size_t order = 66;
+    using Spline = intp::BSpline<double, 1, order>;
+    Spline::ControlPointContainer controls(4);
+    std::fill_n(controls.data(), controls.size(), 1.);
+    std::vector<double> knots(controls.size() + 2 * order + 1);
+    for (std::size_t i = 0; i < knots.size(); ++i) {
+        knots[i] = static_cast<double>(i) - order;
+    }
+    Spline spline({{true}}, std::move(controls), intp::util::get_range(knots));
+    const std::vector<Query<double, 1>> queries{{{.25}, {1}}};
+    Batch<double, 1> batch(queries);
+    for (bool uniform : {false, true}) {
+        if (uniform) { spline.set_uniform(0); }
+        const DeviceSpline<double, 1, order> owner(spline);
+        const auto result = batch.run(owner.view()).front();
+        near(result.value, 1., 1e-13, "high-order partition of unity");
+        near(result.derivative, 0., 1e-13, "high-order constant derivative");
+    }
+}
+
 void check_distant_periodic_phase() {
     using Spline = intp::BSpline<double, 1, 0>;
     const std::array<double, 4> knots{{1., 2., 3., 4.}};
@@ -603,6 +624,7 @@ int main() {
         check_irregular_span_lookup();
         check_wide_linear_basis();
         check_subnormal_span();
+        check_high_order_compact();
         check_vector_4d();
 #endif
     } catch (const std::exception& error) {
