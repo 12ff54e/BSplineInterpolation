@@ -79,6 +79,7 @@ class DeviceGeometry {
                 const auto& bounds = spline.range(d);
                 axis.lower = bounds.first;
                 axis.upper = bounds.second;
+                axis.knot_spacing_inv = spline.knot_spacing_inv(d);
                 if (axis.knot_count != spline.knots_num(d) ||
                     !std::isfinite(axis.lower) || !std::isfinite(axis.upper) ||
                     !(axis.lower < axis.upper) ||

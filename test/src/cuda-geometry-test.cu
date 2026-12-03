@@ -236,6 +236,11 @@ void check_nodal_geometry(std::vector<U> x,
 void check_numerical_knots() {
     const float m = 16777216.f;
     check_nodal_geometry<2, float>({m - 2, m, m + 2, m + 4});
+    std::vector<float> translated(21);
+    for (std::size_t i = 0; i < translated.size(); ++i) {
+        translated[i] = 100000000.f + static_cast<float>(i) * (256.f / 20);
+    }
+    check_nodal_geometry<3>(translated, false, true);
     check_nodal_geometry<0, double>({1.2e308, 1.3e308});
     check_nodal_geometry<0, double>({0., 1., std::nextafter(1., 2.), 2.});
     check_nodal_geometry<0, double>({0., 1., std::nextafter(1., 2.)});

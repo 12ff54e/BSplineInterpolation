@@ -2,7 +2,7 @@
 #define INTP_CUDA_SPLINE_VIEW_CUH
 
 #include "../Assert.hpp"
-#include "../detail/Basis.hpp"
+#include "../detail/CardinalBasis.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -22,9 +22,34 @@ struct AxisView {
     std::size_t knot_count, control_count, stride;
     U lower, upper;
     bool periodic;
+    // CPU uniform grids use cardinal splines with this cached scale. Zero
+    // selects the stored-knot recurrence on all spans.
+    U knot_spacing_inv{};
 };
 
 namespace detail {
+
+template <std::size_t O, typename U>
+INTP_DETAIL_HOST_DEVICE U cardinal_spacing_inv(const AxisView<U>& a,
+                                               std::size_t span) {
+    return intp::detail::cardinal_span<O>(a.periodic, a.knot_count, span)
+               ? a.knot_spacing_inv
+               : U{};
+}
+
+template <std::size_t O, typename U>
+INTP_DETAIL_HOST_DEVICE void compact_weights(const U* knots,
+                                             U x,
+                                             U inverse,
+                                             std::size_t spline_order,
+                                             U* weights) {
+    if (inverse) {
+        intp::detail::cardinal_weights<O>((x - *knots) * inverse, inverse,
+                                          spline_order, weights);
+    } else {
+        intp::detail::basis_weights<O>(knots, x, spline_order, weights);
+    }
+}
 
 template <std::size_t O, typename U>
 INTP_DETAIL_HOST_DEVICE std::size_t find_span(const AxisView<U>& axis, U x) {
@@ -116,8 +141,10 @@ struct SplineView {
                                   coordinates[d], axis.lower, axis.upper)
                             : coordinates[d];
             const auto span = detail::find_span<O>(axis, x);
-            intp::detail::basis_weights<O>(
-                axis.knots + span, x, O - (orders ? orders[d] : 0), weights[d]);
+            detail::compact_weights<O>(
+                axis.knots + span, x,
+                detail::cardinal_spacing_inv<O>(axis, span),
+                O - (orders ? orders[d] : 0), weights[d]);
             for (std::size_t j = 0; j <= O; ++j) {
                 const auto i = span - O + j;
                 offsets[d][j] =

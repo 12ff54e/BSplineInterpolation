@@ -1,5 +1,6 @@
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <stdexcept>
@@ -38,6 +39,10 @@ cudaError_t test_record(cudaEvent_t event, cudaStream_t stream) {
 #undef cudaMemcpyAsync
 #undef cudaMallocHost
 
+#include <bsintp/Interpolation.hpp>
+#include <bsintp/cuda/Polynomial.cuh>
+#include <bsintp/cuda/PreparedQuery.cuh>
+
 using Spline = intp::BSpline<double, 1, 1>;
 static Spline make_spline(double intercept) {
     Spline::ControlPointContainer controls(2);
@@ -56,11 +61,64 @@ static void check(cudaError_t status) {
     }
 }
 
+__global__ void sample_uniform(
+    intp::cuda::SplineView<float, 1, 3, float> view,
+    intp::cuda::PolynomialView<float, 1, 3, float> poly,
+    float* results) {
+    const auto i = threadIdx.x;
+    const float x = 100000000.f + 8.f * i;
+    const std::size_t order = 1;
+    results[4 * i] = view.value(&x);
+    results[4 * i + 1] = intp::cuda::value_and_derivatives(view, &x, &order, 1,
+                                                           results + 4 * i + 2);
+    results[4 * i + 3] = poly.value(&x);
+}
+
+static void check_uniform_upload(cudaStream_t stream) {
+    std::vector<float> values(21);
+    for (unsigned i = 0; i < values.size(); ++i) { values[i] = float(i * i); }
+    intp::InterpolationFunction1D<3, float, float> field(
+        std::make_pair(100000000.f, 100000256.f),
+        intp::util::get_range(values));
+    const auto owner =
+        intp::cuda::upload_async(field.spline(), stream).finish();
+    intp::cuda::DevicePolynomial<float, 1, 3, float> poly;
+    poly.generate(owner.view(), stream);
+    constexpr unsigned points = 33;
+    auto device = intp::cuda::detail::allocate_device_buffer<float>(
+        4 * points * sizeof(float));
+    sample_uniform<<<1, points, 0, stream>>>(owner.view(), poly.view(),
+                                             device.get());
+    check(cudaGetLastError());
+    float result[4 * points];
+    check(cudaMemcpyAsync(result, device.get(), sizeof(result),
+                          cudaMemcpyDeviceToHost, stream));
+    check(cudaStreamSynchronize(stream));
+    auto cpu_polynomial = field;
+    cpu_polynomial.generate_polynomial_form();
+    for (unsigned i = 0; i < points; ++i) {
+        const float x = 100000000.f + 8.f * i;
+        const auto value = field(x);
+        const auto derivative = field.derivative({{x}}, 1);
+        const auto near = [](float a, float b) {
+            return std::abs(a - b) <= .00002f * (1.f + std::abs(b));
+        };
+        if (!near(result[4 * i], value) || !near(result[4 * i + 1], value) ||
+            !near(result[4 * i + 2], derivative) ||
+            !near(result[4 * i + 3], value) ||
+            !near(cpu_polynomial(x), value)) {
+            throw std::runtime_error(
+                "Uniform compact upload changed the field");
+        }
+    }
+}
+
 int main() {
     try {
         cudaStream_t producer, consumer;
         check(cudaStreamCreateWithFlags(&producer, cudaStreamNonBlocking));
         check(cudaStreamCreateWithFlags(&consumer, cudaStreamNonBlocking));
+        check_uniform_upload(producer);
         double* result = nullptr;
         check(cudaMallocManaged(&result, sizeof(double)));
         {

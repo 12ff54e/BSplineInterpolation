@@ -15,7 +15,7 @@ template <typename T, std::size_t D, std::size_t O, typename U>
 class PreparedPoint {
     struct Axis {
         const U* knots;
-        U coordinate;
+        U coordinate, spacing_inv;
         std::size_t offsets[O + 1];
         bool computed[O + 1]{};
         U weights[O + 1][O + 1];
@@ -51,6 +51,7 @@ class PreparedPoint {
                               : coordinates[d];
             const auto span = find_span<O>(axis, cached.coordinate);
             cached.knots = axis.knots + span;
+            cached.spacing_inv = cardinal_spacing_inv<O>(axis, span);
             for (std::size_t j = 0; j <= O; ++j) {
                 const auto i = span - O + j;
                 cached.offsets[j] =
@@ -70,8 +71,8 @@ class PreparedPoint {
             auto* row = axis.weights[order];
             if (!axis.computed[order]) {
                 for (std::size_t j = 0; j <= O; ++j) { row[j] = U{}; }
-                intp::detail::basis_weights<O>(axis.knots, axis.coordinate,
-                                               O - order, row);
+                compact_weights<O>(axis.knots, axis.coordinate,
+                                   axis.spacing_inv, O - order, row);
                 axis.computed[order] = true;
             }
             weights[d] = row;
