@@ -50,6 +50,7 @@ INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
 template <typename U>
 struct BasisLimit {
     static constexpr U maximum = std::numeric_limits<U>::max();
+    static constexpr U min_normal = std::numeric_limits<U>::min();
 };
 
 // Test the ordered endpoints before subtracting them. An equality can be a
@@ -57,6 +58,25 @@ struct BasisLimit {
 template <typename W>
 INTP_DETAIL_HOST_DEVICE constexpr bool wide_difference(W high, W low, W limit) {
     return low < W{} && high >= limit + low;
+}
+
+template <typename W>
+INTP_DETAIL_HOST_DEVICE
+#if __cplusplus >= 201402L
+    constexpr
+#endif
+    W scaled_basis_term(W weight, W numerator, W width) {
+    const W product = weight * numerator;
+    if (width < W{1} && product > -BasisLimit<W>::min_normal &&
+        product < BasisLimit<W>::min_normal) {
+        // Dividing first preserves bits lost in a subnormal product. Divide
+        // the smaller factor so the quotient also fits for extrapolation.
+        const W magnitude = numerator < W{} ? -numerator : numerator;
+        return weight >= -magnitude && weight <= magnitude
+                   ? (weight / width) * numerator
+                   : weight * (numerator / width);
+    }
+    return product / width;
 }
 
 // The slow path uses the ordinary arithmetic on narrower subintervals, which
@@ -71,7 +91,7 @@ INTP_DETAIL_HOST_DEVICE constexpr W wide_basis_term(W weight,
                    wide_difference(a, b, BasisLimit<W>::maximum) ||
                    wide_difference(b, a, BasisLimit<W>::maximum)
                ? weight * ((.5 * a - .5 * b) / (.5 * high - .5 * low))
-               : weight * (a - b) / (high - low);
+               : scaled_basis_term(weight, a - b, high - low);
 }
 
 template <bool wide, typename U, typename A, typename B, typename Knot>
@@ -83,7 +103,7 @@ INTP_DETAIL_HOST_DEVICE constexpr auto basis_term(U weight,
     -> decltype(weight * (a - b) / (high - low)) {
     using W = decltype(weight * (a - b) / (high - low));
     return wide ? wide_basis_term<W>(weight, a, b, high, low)
-                : weight * (a - b) / (high - low);
+                : scaled_basis_term<W>(weight, a - b, high - low);
 }
 
 template <std::size_t order, bool wide, typename Knot, typename U>
