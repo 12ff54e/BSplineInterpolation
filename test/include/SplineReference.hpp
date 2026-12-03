@@ -89,10 +89,20 @@ std::size_t reference_cell(const Spline& spline,
     using T = typename Spline::knot_type;
     const auto [left, right] = spline.range(0);
     if (spline.periodicity(0) && (x < left || x >= right)) {
-        // Scalar reduction isolates knot lookup from basis evaluation. Exact
-        // binary-period identities test wrapping separately in the fixtures.
-        x = left + std::fmod(x - left, right - left) +
-            (x < left ? right - left : T{});
+        // Start at the absolute residue to keep the phase of distant queries.
+        const long double period = right - left;
+        const auto residue = std::fmod(static_cast<long double>(x), period);
+        const auto turns = std::ceil((left - residue) / period);
+        const auto wrapped = std::fma(turns, period, residue);
+        // At an exact negative whole turn, the established seam is the
+        // rounded sum left + period, which can fall just below right.
+        if (x == right) {
+            x = left;
+        } else if (x < left && wrapped == left) {
+            x = left + static_cast<T>(period);
+        } else {
+            x = static_cast<T>(wrapped);
+        }
         if (x >= right) { x = left; }
     }
     const auto knots = spline.knots_begin(0);

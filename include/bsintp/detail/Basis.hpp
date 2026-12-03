@@ -24,13 +24,30 @@ INTP_DETAIL_HOST_DEVICE U wrap_periodic(U x, U lower, U upper) {
     if (x >= lower && x < upper) { return x; }
     if (x == upper) { return lower; }
     const U period = upper - lower;
-    U delta = x - lower;
+    const U delta = x - lower;
     // Recover the smaller operand to check if the difference lost phase.
     const bool exact = std::fabs(x) >= std::fabs(lower) ? x - delta == lower
                                                         : lower + delta == x;
     if (!exact) {
-        // Each remainder has magnitude at most half the period.
-        delta = std::remainder(x, period) - std::remainder(lower, period);
+        const U query = std::remainder(x, period);
+        const U origin = std::remainder(lower, period);
+        // Ties can give opposite signs for the same half-period residue.
+        if (query == origin ||
+            (query == -origin && U{2} * std::fabs(query) == period)) {
+            const U seam = x < lower ? lower + period : lower;
+            return seam >= upper ? lower : seam;
+        }
+        // Rebuild the query from its own residue. Adding an offset back to
+        // lower could round twice at an interior knot.
+        U turns = std::round(lower / period);
+        const U residual = std::fma(-turns, period, lower);
+        // Rounding the division can place it on the wrong side of a half
+        // integer. The centered remainder identifies the exact nearest turn.
+        if (residual > origin) { ++turns; }
+        if (residual < origin) { --turns; }
+        if (query < origin) { ++turns; }
+        const U wrapped = std::fma(turns, period, query);
+        return wrapped >= upper ? lower : wrapped;
     }
     const U remainder =
         delta >= U{} && delta < period ? delta : std::fmod(delta, period);
