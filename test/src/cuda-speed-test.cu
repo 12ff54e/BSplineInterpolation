@@ -5,6 +5,8 @@
 // backend path, including persisted construction buffers and polynomial
 // scratch. It excludes the runtime context, events, allocator rounding, and
 // host memory.
+// The CPU oracle and field batches both use compact row-major controls.
+#undef INTP_CELL_LAYOUT
 #ifndef INTP_MULTITHREAD
 #define INTP_MULTITHREAD
 #endif
