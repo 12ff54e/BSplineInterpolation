@@ -46,6 +46,13 @@ void check_distant_periodic_phase(Assertion& assertion) {
                       spline(Spline::DimArray<double>{{-x}}) == 2.,
                   "A distant periodic query must retain its phase");
     }
+    // The width rounds to three, so a negative whole turn lands at zero,
+    // just inside the last cell. A positive whole turn lands at the origin.
+    spline.load_knots(
+        0, std::vector<double>{-3., -2., -1., std::nextafter(0., 1.)});
+    assertion(spline(Spline::DimArray<double>{{-3. * x}}) == 3. &&
+                  spline(Spline::DimArray<double>{{3. * x}}) == 1.,
+              "Distant whole turns must retain the periodic seam convention");
 }
 
 template <typename T>
