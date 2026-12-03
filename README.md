@@ -201,6 +201,7 @@ You can control the bahavior of this library by defining the following macros:
 - `INTP_CUSTOM_ALLOCATOR`: The consumer supplies `intp::BufferAllocator<T>`
   for control-point and polynomial coefficient buffers.
 - `INTP_ENABLE_ASSERT`: Enable the optional checks described below.
+  The deprecated spelling `INTP_ENABLE_ASSERTION` also enables these checks in 2.x.
 - `INTP_PERIODIC_NO_DUMMY_POINT`: Whether to accept dummy point when interpolating periodic data. If this macro is defined, number of data point is one less than the specified dimension, since the last point is implicitly set as the same of the first one.
 - `INTP_CELL_LAYOUT`: Store weights in cell layout redundantly to speed up evaluation.
 

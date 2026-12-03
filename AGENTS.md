@@ -45,7 +45,7 @@ parallel, and allocator targets explicitly require C++11. Tests are standalone
 executables with no external test framework; most use
 `test/include/Assertion.hpp`.
 
-The CPU suite has 49 regular tests and four speed tests. Focused labels
+The CPU suite has 51 regular tests and four speed tests. Focused labels
 include `intp-cxx11`, `intp-assertion`, `intp-parallel`, `intp-allocator`,
 `intp-logger`, and `intp-proxy`. Proxy checks cover both layouts and periodic
 endpoint conventions, strict C++11, template-created proxies, mixed derivatives,
@@ -53,7 +53,7 @@ generic values and coordinates, and control-point release. Logger tests cover
 C++11, multiple translation units, inline and separate compilation, three
 compile-time logging thresholds, and the library adapter's switch, include-order,
 assertion, and sink contracts.
-The assertion tests cover five settings with `NDEBUG` both defined and absent.
+The assertion tests cover six settings with `NDEBUG` both defined and absent.
 Allocator tests cover both layouts, serial and parallel execution, and both
 allocator propagation policies. Check `test/CMakeLists.txt` when adding or
 changing coverage. Allow several minutes for the row polynomial/proxy test
@@ -142,6 +142,7 @@ them undefined unless supplied by the consumer or implied by another switch.
 | `INTP_TRACE` | Verbose logging; implies `INTP_DEBUG`. |
 | `INTP_DEBUG` | Debug logging; implies `INTP_ENABLE_ASSERT`. |
 | `INTP_ENABLE_ASSERT` | Optional checks through `INTP_ASSERT`. Independent of `NDEBUG`. |
+| `INTP_ENABLE_ASSERTION` | Deprecated 2.x alias for `INTP_ENABLE_ASSERT`. |
 | `INTP_MULTITHREAD` | Parallel control-point solving, cell-layout construction, and polynomial coefficient generation. |
 | `INTP_CUSTOM_PARALLEL_BACKEND` | Consumer supplies `intp::parallel_for`; requires `INTP_MULTITHREAD` to enable parallel spline work. |
 | `INTP_CUSTOM_ALLOCATOR` | Consumer supplies `intp::BufferAllocator<T>` for selected spline buffers. |

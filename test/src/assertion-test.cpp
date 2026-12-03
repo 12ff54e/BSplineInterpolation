@@ -1,5 +1,6 @@
 // Isolate each configuration from the parent test directory's build flags.
 #undef INTP_ENABLE_ASSERT
+#undef INTP_ENABLE_ASSERTION
 #undef INTP_DEBUG
 #undef INTP_TRACE
 #undef NDEBUG
@@ -12,6 +13,8 @@
 #define INTP_ENABLE_ASSERT
 #elif defined(INTP_ASSERT_TEST_ZERO)
 #define INTP_ENABLE_ASSERT 0
+#elif defined(INTP_ASSERT_TEST_LEGACY)
+#define INTP_ENABLE_ASSERTION 0
 #elif defined(INTP_ASSERT_TEST_DEBUG)
 #define INTP_DEBUG
 #elif defined(INTP_ASSERT_TEST_TRACE)
