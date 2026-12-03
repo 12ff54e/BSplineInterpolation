@@ -984,8 +984,7 @@ class BSpline {
     static void publish_copy(M& target, M& staged) {
         using Traits = std::allocator_traits<typename M::allocator_type>;
         if (Traits::propagate_on_container_copy_assignment::value &&
-            !Traits::propagate_on_container_move_assignment::value &&
-            target.get_allocator() != staged.get_allocator()) {
+            !Traits::propagate_on_container_move_assignment::value) {
             target = staged;
         } else {
             target = std::move(staged);

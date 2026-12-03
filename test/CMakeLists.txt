@@ -227,6 +227,22 @@ foreach(layout cell row)
     endforeach()
 endforeach()
 
+# Copy propagation also applies to distinct allocator states that compare equal.
+foreach(layout cell row)
+    set(test copy-allocator-${layout}-test)
+    add_executable(${test} src/copy-allocator-test.cpp)
+    set_target_properties(${test} PROPERTIES
+        CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    target_link_libraries(${test} PRIVATE BSplineInterpolation)
+    target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+    if(layout STREQUAL cell)
+        target_compile_definitions(${test} PRIVATE INTP_CELL_LAYOUT)
+    endif()
+    add_test(NAME intp-${test} COMMAND ${test})
+    set_tests_properties(intp-${test} PROPERTIES
+        LABELS "intp-regular;intp-cxx11;intp-allocator" TIMEOUT 30)
+endforeach()
+
 # The standalone logger must share state across source files in either mode.
 find_package(Threads REQUIRED)
 add_executable(thread-pool-shutdown-test src/thread-pool-shutdown-test.cpp)
