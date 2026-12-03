@@ -234,6 +234,8 @@ void check_nodal_geometry(std::vector<U> x,
 }
 
 void check_numerical_knots() {
+    const float m = 16777216.f;
+    check_nodal_geometry<2, float>({m - 2, m, m + 2, m + 4});
     check_nodal_geometry<0, double>({1.2e308, 1.3e308});
     check_nodal_geometry<0, double>({0., 1., std::nextafter(1., 2.), 2.});
     check_nodal_geometry<0, double>({0., 1., std::nextafter(1., 2.)});

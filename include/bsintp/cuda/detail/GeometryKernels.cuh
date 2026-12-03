@@ -127,6 +127,7 @@ __global__ void assemble_geometry_rows(GeometryAxis<U> input,
                                                                : O + 1;
         const auto row = a.periodic ? (i + O / 2) % n : i;
         for (std::size_t j = 0; j < terms; ++j) {
+            if (weights[j] == U{}) { continue; }
             const auto col = (span - O + j) % n;
             const auto offset = f.offset(row, col);
             if (offset == static_cast<std::size_t>(-1) ||
