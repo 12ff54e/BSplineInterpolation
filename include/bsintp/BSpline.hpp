@@ -18,6 +18,7 @@
 
 #include "Allocator.hpp"
 #include "Mesh.hpp"
+#include "detail/CardinalBasis.hpp"
 #include "detail/Knots.hpp"
 #include "util.hpp"
 
@@ -90,36 +91,12 @@ class BSpline {
                       knot_const_iterator seg_idx_iter,
                       knot_type x,
                       size_type spline_order = order) const {
-        // uniform case, use polynominal expression instead of Cox-de Boor
-        // algorithm
         if (uniformity(dim_ind, seg_idx_iter - knots_begin(dim_ind))) {
-            // Since std::array::begin(), which is invoked inside
-            // calc_uniform_poly_coef, is constexpr since c++17.
-#if __cplusplus >= 201703L
-            // But this requirement can be relaxed to c++14 if
-            // calc_local_poly_coef is embedded into calc_uniform_poly_coef
-            // completely. Nonetheless, I want calc_local_poly_coef being
-            // reusable, and everyone should be happy to use c++20 nowadays
-            // IMHO.
-            constexpr auto poly_coef = calc_uniform_poly_coef();
-#else
-            // C++11 fallback, use function scope static to ensure poly_coef is
-            // initialized only once
-            const auto& poly_coef = uniform_poly_coef();
-#endif
-
             BaseSpline base_spline{};
-            const auto t = (x - *seg_idx_iter) * knot_spacing_inv(dim_ind);
-            for (size_type i = 0; i <= order; ++i) {
-                for (size_type j = 0; j <= spline_order; ++j) {
-                    base_spline[i] =
-                        util::factorial(order - j, order - spline_order) *
-                            poly_coef[i][order - j] +
-                        base_spline[i] * t;
-                }
-                base_spline[i] *=
-                    util::pow(knot_spacing_inv(dim_ind), order - spline_order);
-            }
+            const auto inverse = knot_spacing_inv(dim_ind);
+            detail::cardinal_weights<order>((x - *seg_idx_iter) * inverse,
+                                            inverse, spline_order,
+                                            base_spline.data());
             return base_spline;
         } else {
             return base_spline_value_helper(seg_idx_iter, x, spline_order);
@@ -170,11 +147,14 @@ class BSpline {
 
    public:
     static CPP17_CONSTEXPR_ base_poly_mat_type calc_uniform_poly_coef() {
-        std::array<knot_type, 2 * order + 2> uniform_knots{};
-        for (size_type i = 0; i < uniform_knots.size(); ++i) {
-            uniform_knots[i] = i;
+        const auto matrix = detail::cardinal_matrix<order, knot_type>();
+        base_poly_mat_type result{};
+        for (size_type i = 0; i <= order; ++i) {
+            for (size_type p = 0; p <= order; ++p) {
+                result[i][p] = matrix.coefficients[i][p];
+            }
         }
-        return calc_local_poly_coef(uniform_knots.begin() + order);
+        return result;
     }
 
     // C++11 fallback
@@ -901,9 +881,8 @@ class BSpline {
      */
     inline bool uniformity(size_type dim_ind, diff_type knot_ind) const {
         return uniform_[dim_ind] &&
-               (periodicity(dim_ind) ||
-                (knot_ind > 2 * order &&
-                 knot_ind < knots_num(dim_ind) - 2 * (order + 1)));
+               detail::cardinal_span<order>(periodicity(dim_ind),
+                                            knots_num(dim_ind), knot_ind);
     }
 
     inline knot_type knot_spacing_inv(size_type dim_ind) const {
@@ -1237,6 +1216,22 @@ class BSpline {
                     previous_indices[d] = indices[d];
                     if (uniformity(d, indices[d] + order)) {
                         poly_1d_ptr[d] = &uniform_poly;
+                        const auto span = knots_begin(d) + indices[d] + order;
+                        const auto width =
+                            (span[1] - span[0]) * knot_spacing_inv(d);
+                        // Polynomial evaluation uses the stored span width.
+                        // Rescale cardinal powers when rounded widths vary.
+                        if (order && width != knot_type{1}) {
+                            poly_1d[d] = uniform_poly;
+                            auto scale = width;
+                            for (size_type p = 1; p <= order; ++p) {
+                                for (auto& row : poly_1d[d]) {
+                                    row[p] *= scale;
+                                }
+                                scale *= width;
+                            }
+                            poly_1d_ptr[d] = &poly_1d[d];
+                        }
                     } else {
                         poly_1d[d] =
                             cell_poly_coef(knots_begin(d) + indices[d] + order);

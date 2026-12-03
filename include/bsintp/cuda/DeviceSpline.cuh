@@ -83,8 +83,8 @@ AxisView<U> describe_axis(const BSpline<T, D, O, U>& spline,
         !intp::detail::valid_knot_ends<O>(&*first, end, periodic)) {
         throw std::invalid_argument("Invalid CUDA spline axis range");
     }
-    return {nullptr,      knots,         count,   stride,
-            bounds.first, bounds.second, periodic};
+    return {nullptr,      knots,         count,    stride,
+            bounds.first, bounds.second, periodic, spline.knot_spacing_inv(d)};
 }
 
 }  // namespace detail

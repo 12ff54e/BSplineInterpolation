@@ -73,6 +73,11 @@ for solving. Solves operate on strided lines in the final row-major storage.
 | Compact device controls and knots | Use a borrowed `SplineView<T,D,O,U>` with caller-supplied axis metadata or a solved workspace view. `DevicePolynomial::generate(view, stream)` converts it on the GPU. |
 | Device polynomial coefficients and knots | Use `PolynomialView<T,D,O,U>`. Its per-axis strides are in coefficient elements. `DevicePolynomial::view()` supplies the metadata for an owned snapshot. |
 
+When building a compact view from CPU spline data, copy
+`spline.knot_spacing_inv(d)` to `axes[d].knot_spacing_inv`. This preserves
+the cardinal basis on uniform spans even when knot spacings differ after
+rounding. The default value of zero selects the stored-knot recurrence.
+
 Both representations support `value(coords)` and `derivative(coords, orders)`
 in caller kernels and `evaluate_batch` and `derivative_batch` on a stream.
 Each query has one coordinate and one requested derivative order per axis.

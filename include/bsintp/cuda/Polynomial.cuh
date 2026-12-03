@@ -187,8 +187,19 @@ __global__ void polynomial_basis_matrices(AxisView<U> axis,
         const U left = k[span], right = k[span + 1];
         U* matrix = matrices + c * n * n;
         for (std::size_t i = 0; i < n * n; ++i) { matrix[i] = U{}; }
+        const auto inverse = cardinal_spacing_inv<O>(axis, span);
         // The final degree-zero cell may contain just the closed endpoint.
-        if (O == 0 || right > left) {
+        if (inverse) {
+            constexpr auto cardinal = intp::detail::cardinal_matrix<O, U>();
+            const auto width = (right - left) * inverse;
+            U scale{1};
+            for (std::size_t p = 0; p <= O; ++p) {
+                for (std::size_t j = 0; j <= O; ++j) {
+                    matrix[j * n + p] = cardinal.coefficients[j][p] * scale;
+                }
+                scale *= width;
+            }
+        } else if (O == 0 || right > left) {
             matrix[O * n] = U{1};
             for (std::size_t degree = 1; degree <= O; ++degree) {
                 for (std::size_t j = 0; j <= degree; ++j) {
