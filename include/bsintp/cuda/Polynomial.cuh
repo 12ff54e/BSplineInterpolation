@@ -66,29 +66,40 @@ struct PolynomialView {
         if constexpr (O == 0) { return coefficients[offset]; }
         T result =
             horner<D - 1>(coefficients + offset, power_stride, orders, t);
-        for (std::size_t d = 0; orders && d < D; ++d) {
+        if (!orders) { return result; }
+
+        // Accumulate the inverse widths as fraction * 2^exponent. The
+        // exponents of a mixed derivative can cancel across axes.
+        U fraction{1};
+        int exponent = 0;
+        for (std::size_t d = 0; d < D; ++d) {
             if (!orders[d]) { continue; }
-            const U width = spans[d][1] - spans[d][0];
+            U width = spans[d][1] - spans[d][0];
+            const bool wide = !std::isfinite(width);
+            if (wide) { width = U{0.5} * spans[d][1] - U{0.5} * spans[d][0]; }
+            int width_exp;
+            const U width_frac = std::frexp(width, &width_exp);
+            if (wide) { ++width_exp; }
             for (std::size_t j = 0; j < orders[d]; ++j) {
-                if (!std::isfinite(width)) {
-                    const U half = U{0.5} * spans[d][1] - U{0.5} * spans[d][0];
-                    result = (U{0.5} / half) * result;
-                } else if constexpr (std::is_arithmetic<T>::value) {
-                    result /= width;
-                } else {
-                    const U factor = U{1} / width;
-                    if (std::isfinite(factor)) {
-                        result = factor * result;
-                    } else {
-                        // Custom values need only scalar multiplication. Two
-                        // finite factors also handle a subnormal span width.
-                        const U s = U{1} / std::sqrt(width);
-                        result = s * (s * result);
-                    }
-                }
+                int shift;
+                fraction = std::frexp(fraction / width_frac, &shift);
+                exponent += shift - width_exp;
             }
         }
-        return result;
+
+        // Apply a scale outside U's normal range in finite factors. This
+        // also works for values that only provide scalar multiplication.
+        constexpr int high = std::numeric_limits<U>::max_exponent - 1;
+        constexpr int low = std::numeric_limits<U>::min_exponent;
+        while (exponent > high) {
+            result = std::ldexp(U{1}, high) * result;
+            exponent -= high;
+        }
+        while (exponent < low) {
+            result = std::ldexp(U{1}, low) * result;
+            exponent -= low;
+        }
+        return std::ldexp(fraction, exponent) * result;
     }
 
     INTP_DETAIL_HOST_DEVICE EvaluationStatus value_at(const U* x,

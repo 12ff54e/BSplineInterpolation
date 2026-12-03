@@ -414,6 +414,33 @@ void high_order() {
              2e-14, "seventh degree analytic polynomial");
     }
 }
+void mixed_span_scales() {
+    Stream stream;
+    Managed<double> knots(8), coefficients(4), x(2), out(1);
+    Managed<std::size_t> orders(2);
+    std::fill_n(coefficients.p, 3, 0.);
+    std::fill_n(x.p, 2, 0.);
+    std::fill_n(orders.p, 2, 1);
+    for (bool narrow_first : {true, false}) {
+        PolynomialView<double, 2, 1> view{coefficients.p, {}};
+        for (std::size_t d = 0; d < 2; ++d) {
+            const double width = ((d == 0) == narrow_first) ? 1e-200 : 1e200;
+            auto* k = knots.p + 4 * d;
+            k[0] = k[1] = 0.;
+            k[2] = k[3] = width;
+            view.axes[d] = {k, 4, 2, 4, 0., width, false};
+        }
+        // f = c*t0*t1, with physical widths whose product is one.
+        const double c = narrow_first ? 1e200 : 1e-200;
+        coefficients.p[3] = c;
+        detail::check_cuda(
+            derivative_batch(view, x.p, orders.p, out.p, 1, stream),
+            "mixed derivative over extreme widths");
+        stream.sync();
+        near(out.p[0] / c, 1., 3e-15, "mixed span scales cancel");
+    }
+}
+
 void extreme_spans() {
     Stream stream;
     Managed<double> k(4), c(2), x(3), out(3);
@@ -486,6 +513,7 @@ int main() {
         vector_and_reuse();
         short_periodic_stream_order();
         high_order();
+        mixed_span_scales();
         extreme_spans();
         mixed_periodic_field();
         std::cout << "CUDA polynomial tests passed\n";
